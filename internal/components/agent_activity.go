@@ -45,7 +45,9 @@ The Libro sidebar shows one line about this thread. Once you understand the task
 
 When the user links an email, card or issue that describes the task, download all of it, unchanged and not summarized: the page HTML as served when it holds the whole content, otherwise the full text with every comment, for example from the service's API. Then call the Libro thread tool with action task, file (the absolute path of the download) and url (the link). Libro keeps the copy with its images; the user opens it beside you. Call it again only for another task.
 
-After you change Git state (commit, push, pull, merge, rebase, branch changes), call the Libro repositories tool (CLI: libro repositories) so the Repositories panel shows current status.`
+After you change Git state (commit, push, pull, merge, rebase, branch changes), call the Libro repositories tool (CLI: libro repositories) so the Repositories panel shows current status.
+
+Libro shows every Git worktree of a project as a thread with its own tab, except worktrees whose path ends in .claude/worktrees/agent-<id>, like the ones Claude Code makes for subagents. When you create a working copy of your own with git worktree add, use the absolute path <folder that holds the project>/.claude/worktrees/agent-<unique id>, never a folder next to the project or inside any checkout. Keep its results, for example by merging its branch into yours, then remove it with git worktree remove and delete its branch.`
 
 // Launch-local integrations never modify the user's agent settings. Only a
 // status and session metadata are written to temporary activity files.
