@@ -67,6 +67,27 @@ func ShellCommand(ctx context.Context, command string) *exec.Cmd {
 	return exec.CommandContext(ctx, userShell(), "-lc", command)
 }
 
+// ShellPath returns PATH as set by the interactive login shell that terminals
+// start. Rc files such as ~/.bashrc often add folders (~/bin) that Libro lacks
+// when started from the desktop. It is empty when the shell fails.
+func ShellPath() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, userShell(), "-lic", "env")
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	path := ""
+	for line := range strings.Lines(string(out)) {
+		if value, ok := strings.CutPrefix(strings.TrimRight(line, "\r\n"), "PATH="); ok {
+			path = value
+		}
+	}
+	return path
+}
+
 // UserShellBase returns the basename of the user's shell (e.g. "zsh", "fish").
 func UserShellBase() string {
 	return filepath.Base(userShell())

@@ -12,11 +12,27 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"libro/internal/components"
 	desktopbundledata "libro/internal/desktopbundledata"
 )
+
+// addShellPath puts the user's shell PATH first, so Libro finds the same
+// commands as its terminals. Folders only Libro has stay after it.
+func addShellPath() {
+	dirs := filepath.SplitList(components.ShellPath())
+	if len(dirs) == 0 {
+		return
+	}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	_ = os.Setenv("PATH", strings.Join(dirs, string(os.PathListSeparator)))
+}
 
 // installBundledTools unpacks the embedded ide tools (vime, vimg, vimd,
 // nvim, ...) and appends them to PATH. Appending keeps tools the user installed

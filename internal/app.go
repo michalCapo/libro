@@ -674,6 +674,7 @@ func Run(assets embed.FS, desktop bool) error {
 
 	desktopWindow = desktop
 	installShutdownSignalHandler()
+	addShellPath()
 	installBundledTools()
 	InitDB()
 	defer CloseDB()
