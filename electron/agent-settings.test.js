@@ -23,7 +23,7 @@ test('saving a new agent excludes removed tools and preserves removed agents', (
   }
   let payload
   vm.runInNewContext(show + save + ';showSettings("md");saveAgentCommand(form)', {
-    form, prefs: {}, toolKeys: {}, fillVoice() {},
+    form, prefs: {}, toolKeys: {}, fillVoice() {}, agentWidth: () => 720,
     window: { __libroPlugins: [
       { id: 'custom-tool-old', dock: 'right', type: 'terminal', removed: true },
       { id: 'custom-tool-site', dock: 'right', type: 'url', removed: true },
@@ -97,6 +97,7 @@ function settingsHarness(valid = true) {
     saveVoiceTyping: () => { calls.push('voice-typing'); return true },
     saveMoveWorkingThreads: () => { calls.push('move-working-threads'); return true },
     saveThreadTabs: () => { calls.push('thread-tabs'); return true },
+    saveAgentWidth: () => { calls.push('agent-width'); return true },
   })
   vm.runInContext(saveAutoUpdate + saveAll + close + voice, context)
   return { get, content, calls, toasts, context, stored: () => stored, run: code => vm.runInContext(code, context) }
@@ -110,7 +111,7 @@ test('one Save waits for every section before showing a toast and keeps settings
   assert.equal(h.content.inert, true)
   assert.deepEqual(h.toasts, [])
   for (let i = 0; i < 8; i++) h.run('settingsSaveFinished(true)')
-  assert.deepEqual(h.calls, ['agents', 'tools', 'environment', {key:'openrouter-key', clearKey:false}, {enabled:false}, 'default-thread-agent', 'page-tools', 'width', 'theme', 'sound', 'voice-typing', 'move-working-threads', 'thread-tabs'])
+  assert.deepEqual(h.calls, ['agents', 'tools', 'environment', {key:'openrouter-key', clearKey:false}, {enabled:false}, 'default-thread-agent', 'page-tools', 'width', 'theme', 'sound', 'voice-typing', 'move-working-threads', 'thread-tabs', 'agent-width'])
   assert.equal(h.get('workspace-settings').hidden, false)
   assert.deepEqual(h.toasts, [['Settings saved', '', 'success']])
   assert.equal(h.get('settings-save').disabled, false)

@@ -477,8 +477,21 @@ func renderWorkspaceSettings() *r.Node {
 			r.Div("ws-settings-group").Render(
 				r.Div("ws-settings-row").Render(
 					r.Div("ws-settings-copy").Render(
+						r.El("label", "").Attr("for", "agent-width").Text("Agent panel width"),
+						r.P("").ID("agent-width-help").Text("Tool panels do not change this width. With less than 480px beside the agent panel, the agent panel fills the main area and tool panels open over it from the right."),
+					),
+					r.El("select", "ws-settings-select").ID("agent-width").Attr("aria-describedby", "agent-width-help").Render(
+						r.El("option", "").Attr("value", "720").Text("720 px"),
+						r.El("option", "").Attr("value", "840").Text("840 px"),
+						r.El("option", "").Attr("value", "960").Text("960 px"),
+						r.El("option", "").Attr("value", "1080").Text("1080 px"),
+						r.El("option", "").Attr("value", "1200").Text("1200 px"),
+					),
+				),
+				r.Div("ws-settings-row").Render(
+					r.Div("ws-settings-copy").Render(
 						r.El("label", "").Attr("for", "default-panel-width").Text("Tool panel width"),
-						r.P("").ID("default-panel-width-help").Text("Default width for new tool panels, such as Files and Browser. Agent panels fill the remaining space."),
+						r.P("").ID("default-panel-width-help").Text("Default width for new tool panels, such as Files and Browser. Beside the agent panel, a tool panel never exceeds the remaining space."),
 					),
 					r.El("select", "ws-settings-select").ID("default-panel-width").Attr("aria-describedby", "default-panel-width-help").Render(options...),
 				),

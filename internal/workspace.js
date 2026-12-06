@@ -5,8 +5,10 @@
   let maximized = '';
   let keepBottomHidden = false;
   const dockStates = new Map();
-  // Agents fill the space left by tools but never shrink below this width.
-  const agentMinWidth = 600;
+  // Wide windows give the agent a fixed width and tools the rest; a tool narrower than this becomes a side sheet.
+  const agentWidths = [720, 840, 960, 1080, 1200];
+  const toolMinWidth = 480;
+  function agentWidth() { return agentWidths.includes(prefs.agentWidth) ? prefs.agentWidth : 960; }
   function dockState(grid) {
     const key = grid.dataset.workspaceProject;
     if (!dockStates.has(key)) dockStates.set(key, {right:'', hidden:new Set(), bottom:false});
@@ -1144,6 +1146,18 @@
     refresh();
     return true;
   }
+  function saveAgentWidth(value) {
+    try {
+      const updated = {...prefs, agentWidth:Number(value)};
+      localStorage.setItem('libro.workspace', JSON.stringify(updated));
+      prefs = updated;
+    } catch (_) {
+      document.getElementById('agent-width').value = String(agentWidth());
+      return false;
+    }
+    refresh();
+    return true;
+  }
   function saveVoiceTyping(value) {
     const enabled = value === 'on';
     try {
@@ -1856,10 +1870,10 @@
         prefs.sidebarWidth = Math.round(Math.max(140, Math.min(value, Math.min(480, innerWidth - 48))));
         root.style.setProperty('--ws-projects', prefs.sidebarWidth + 'px');
       } else if (tools) {
-        // Side by side, the shared edge resizes the agent too, so keep its minimum width.
+        // Beside the agent, a tool cannot grow into the agent's fixed width.
         const grid = host.parentElement;
         const agents = host.dataset.toolOverlay === 'true' ? 0 : grid.querySelectorAll(':scope > [data-dock=center][data-dock-visible=true]').length;
-        const width = Math.round(Math.max(320, Math.min(value, grid.clientWidth - agents * agentMinWidth, window.__libroAppWidthMaxPixel() || 2560)));
+        const width = Math.round(Math.max(320, Math.min(value, grid.clientWidth - agents * agentWidth(), window.__libroAppWidthMaxPixel() || 2560)));
         host.style.width = width + 'px';
         host.style.flex = '0 0 ' + width + 'px';
       } else {
@@ -1882,7 +1896,7 @@
       shield.style.cursor = horizontal ? 'col-resize' : 'row-resize';
       document.body.append(shield);
       handle.setPointerCapture(event.pointerId);
-      handle.onpointermove = move => apply(initial + (sidebar ? move.clientX - start : tools ? start - move.clientX : start - move.clientY));
+      handle.onpointermove = move => apply(initial + (sidebar || tools && host.dataset.toolBeside === 'true' ? move.clientX - start : tools ? start - move.clientX : start - move.clientY));
       const finish = () => {
         shield.remove();
         handle.onpointermove = null;
@@ -1894,7 +1908,7 @@
       handle.onpointerup = handle.onpointercancel = handle.onlostpointercapture = finish;
     };
     handle.onkeydown = event => {
-      const delta = sidebar ? {ArrowLeft:-16, ArrowRight:16}[event.key] : tools ? {ArrowLeft:16, ArrowRight:-16}[event.key] : {ArrowDown:-16, ArrowUp:16}[event.key];
+      const delta = sidebar || tools && host.dataset.toolBeside === 'true' ? {ArrowLeft:-16, ArrowRight:16}[event.key] : tools ? {ArrowLeft:16, ArrowRight:-16}[event.key] : {ArrowDown:-16, ArrowUp:16}[event.key];
       if (!delta) return;
       event.preventDefault();
       apply(size() + delta);
@@ -1936,14 +1950,23 @@
     if (selected?.dataset.dock === 'bottom') state.bottomID = selected.dataset.appId;
     const terminal = terminals.find(frame => frame.dataset.appId === state.bottomID) || terminals[0];
     const bottomVisible = terminal && state.bottom && !full;
-    // Tools overlay agents when both cannot fit.
-    const agentMin = Math.min(agentMinWidth, grid.clientWidth);
-    // Cards sit apart by the grid gap; one gap per agent column plus the tool column.
+    // The agent keeps a fixed width, so opening, switching or resizing tools never reflows it.
+    // Tools take the rest up to their own width. Where that is too narrow, the agent fills the window and tools open over it as a side sheet.
+    // Cards sit apart by the grid gap.
     const gap = parseFloat(getComputedStyle(grid).columnGap) || 0;
-    const overlay = !full && right.length > 0 && (agent ? agentMin : 320) + width(right[0]) + gap > grid.clientWidth;
+    const agentFixed = Math.min(agentWidth(), grid.clientWidth);
+    // Without an agent, an empty column takes its place, so the gap stays.
+    const space = grid.clientWidth - gap - (agent ? agentFixed : 0);
+    const narrow = !!agent && space < toolMinWidth;
+    const maxTool = right[0]?.style.width.endsWith('%');
+    const overlay = !full && right.length > 0 && (narrow || maxTool);
+    // A side sheet leaves a strip of the agent visible; clicking it closes the sheet.
+    const sheetWidth = frame => Math.min(width(frame), grid.clientWidth - (maxTool ? 0 : 48));
     const visible = full ? [full] : [...agents, ...right];
-    const columns = (overlay ? agents : visible).map(frame => full ? grid.clientWidth + 'px' : frame.dataset.dock === 'center' ? 'minmax(' + agentMin + 'px, 1fr)' : width(frame) + 'px');
+    const columns = (overlay ? agents : visible).map(frame => full ? grid.clientWidth + 'px' : frame.dataset.dock === 'center' ? (narrow ? 'minmax(0, 1fr)' : agentFixed + 'px') : Math.min(width(frame), space) + 'px');
     if (!center.length && !full) columns.unshift('minmax(0, 1fr)');
+    // An overlay spans every column, so they must cover the grid for a MAX tool to reach its width.
+    if (overlay && !narrow) columns.push('minmax(0, 1fr)');
     grid.style.gridTemplateColumns = columns.join(' ') || 'minmax(0, 1fr)';
     const terminalHeight = Number.isFinite(prefs.terminalHeight) ? Math.max(80, Math.min(prefs.terminalHeight, grid.clientHeight - 120)) + 'px' : 'minmax(80px, 25.2875%)';
     grid.style.gridTemplateRows = bottomVisible ? 'minmax(0, 1fr) ' + terminalHeight : 'minmax(0, 1fr)';
@@ -1956,8 +1979,12 @@
       frame.inert = !show;
       const isOverlay = overlay && frame === right[0];
       frame.dataset.toolOverlay = String(isOverlay);
-      frame.style.left = isOverlay ? Math.max(0, grid.clientWidth - width(frame)) + grid.scrollLeft + 'px' : '';
-      frame.style.justifySelf = frame.dataset.dock === 'center' ? 'stretch' : 'start';
+      // Beside the agent, a tool grows from its right edge.
+      frame.dataset.toolBeside = String(!!agent && frame.dataset.dock === 'right' && !isOverlay);
+      frame.style.left = isOverlay ? Math.max(0, grid.clientWidth - sheetWidth(frame)) + grid.scrollLeft + 'px' : '';
+      // Hidden projects measure 0px wide; they get their sheet width when shown.
+      if (isOverlay && grid.clientWidth) frame.style.setProperty('max-width', sheetWidth(frame) + 'px', 'important'); else if (!isOverlay) frame.style.maxWidth = '';
+      frame.style.justifySelf = frame.dataset.dock === 'center' || frame.dataset.dock === 'right' && !isOverlay ? 'stretch' : 'start';
       frame.style.gridRow = frame === terminal && !full ? '2' : '1';
       frame.style.gridColumn = frame === terminal && !full ? '1 / -1' : String(index + 1 + (!center.length && !full ? 1 : 0));
       if (isOverlay) frame.style.gridColumn = '1 / -1';
@@ -2195,6 +2222,7 @@
     document.getElementById('voice-typing').value = prefs.voiceTyping === false ? 'off' : 'on';
     document.getElementById('move-working-threads').value = prefs.moveWorkingThreads === true ? 'on' : 'off';
     document.getElementById('thread-tabs').value = prefs.threadTabs === true ? 'on' : 'off';
+    document.getElementById('agent-width').value = String(agentWidth());
     document.getElementById('voice-status').textContent = '';
     document.getElementById('agent-auto-update').value = agentUpdates === false ? 'off' : 'on';
     document.getElementById('agent-auto-update-status').textContent = '';
@@ -2238,7 +2266,7 @@
     for (const form of page.querySelectorAll('form')) if (!form.reportValidity()) return;
     const value = id => document.getElementById(id).value;
     const agent = value('default-thread-agent'), width = value('default-panel-width');
-    const theme = value('workspace-theme'), sound = value('notification-sound'), voiceTyping = value('voice-typing'), moveWorkingThreads = value('move-working-threads'), threadTabs = value('thread-tabs'), pageTools = value('page-tools-autoexecute') === 'on';
+    const theme = value('workspace-theme'), sound = value('notification-sound'), voiceTyping = value('voice-typing'), moveWorkingThreads = value('move-working-threads'), threadTabs = value('thread-tabs'), agentPanelWidth = value('agent-width'), pageTools = value('page-tools-autoexecute') === 'on';
     settingsSaveSteps = [
       () => saveAgentCommand(document.getElementById('agent-commands-form')),
       () => saveTools(document.getElementById('tool-commands-form')),
@@ -2249,8 +2277,8 @@
       () => savePageTools(pageTools),
       () => saveSettings(width),
       () => {
-        const ok = saveTheme(theme) && saveNotificationSound(sound) && saveVoiceTyping(voiceTyping) && saveMoveWorkingThreads(moveWorkingThreads) && saveThreadTabs(threadTabs);
-        settingsSaveFinished(ok, 'Could not save appearance, sound, voice typing, or thread layout. Please try again.');
+        const ok = saveTheme(theme) && saveNotificationSound(sound) && saveVoiceTyping(voiceTyping) && saveMoveWorkingThreads(moveWorkingThreads) && saveThreadTabs(threadTabs) && saveAgentWidth(agentPanelWidth);
+        settingsSaveFinished(ok, 'Could not save appearance, sound, voice typing, thread layout, or agent panel width. Please try again.');
       },
     ];
     page.querySelector('.ws-settings-content').inert = true;

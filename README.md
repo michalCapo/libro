@@ -2,7 +2,7 @@
 
 Libro is an agent workspace with strong keyboard support, built around terminal and web applications. One project holds multiple agents and fixed-width tool panels. Comparable to T3 Code or the OpenAI and Anthropic desktop apps, but built with a different approach.
 
-Run Codex, Claude, Pi, OpenCode, or any other CLI agent in its own thread. Open terminal commands and web applications as tools beside it. Each thread keeps its tool state. The agent fills the free space, and tool panels share one fixed width.
+Run Codex, Claude, Pi, OpenCode, or any other CLI agent in its own thread. Open terminal commands and web applications as tools beside it. Each thread keeps its tool state and a shared tool panel width. The agent panel has a fixed width chosen in Settings.
 
 ![Libro home screen with the agent launcher open](demo/libro-home.png)
 
@@ -115,7 +115,7 @@ app opens a window or database.
 - Use whatever agent you like. Name it, add its start command, and it shows up next to the built-in ones.
 
 ![Agent commands in Settings: named agents with their start commands](demo/agents-settings.png)
-- The agent panel fills the space the tools leave, at least 600px. When both do not fit, the tool covers the agent.
+- The agent panel keeps the width chosen in Settings, so tool panels never resize it. A tool panel beside it is limited to the remaining space. With less than 480px left, the agent panel fills the main area and the tool panel opens over it from the right.
 - All tool panels in a thread share one width. Pick it with the size button in the tab row, from XS (320px) to 2XL (1920px), or MAX. Press `Ctrl + M` to make a panel full width and back. On windows up to 1920px wide, a MAX panel also covers the sidebar; `Ctrl + Shift + E` returns it to its previous size.
 - Hidden panels keep running. Switch away and come back without losing anything.
 

@@ -76,7 +76,7 @@ test('project switches preserve bottom terminal visibility when restoring select
       style: {}, querySelector: () => ({}),
     }
     const window = { __libroSelectedApp: 'shell' }
-    const context = { grid, shell, window, prefs: {}, leftProject: '', closedWorkspace: () => false, resizeHandle() {}, mainBranch: () => '', dockState: () => state, keepBottomHidden: false, activeGrid: () => null, agentMinWidth: 600, getComputedStyle: () => ({ columnGap: '6px' }) }
+    const context = { grid, shell, window, prefs: {}, leftProject: '', closedWorkspace: () => false, resizeHandle() {}, mainBranch: () => '', dockState: () => state, keepBottomHidden: false, activeGrid: () => null, agentWidth: () => 720, toolMinWidth: 480, getComputedStyle: () => ({ columnGap: '6px' }) }
     // The inactive project's layout clears lastSelected before switching back.
     vm.runInNewContext(layout + ';layoutDocks(grid, [shell]);', context)
     window.__libroSelectedApp = 'other-project-agent'

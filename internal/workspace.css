@@ -387,6 +387,8 @@ html.dark .ws-project-row[data-agent-status=done] .material-icons-round{color:#4
 @media(max-width:520px){.ws-agent-command-row{grid-template-columns:minmax(0,1fr) auto;padding:12px}.ws-agent-command-row label{grid-column:1 / -1}.ws-agent-command{min-width:0;width:100%}}
 
 .ws-grid>[data-tool-overlay=true]{position:absolute;top:0;z-index:45;box-shadow:-8px 0 24px rgb(0 0 0 / 12%)}
+/* Beside the agent, a tool fills its column, which is its own width or the space left, whichever is smaller. */
+.ws-grid>[data-dock=right][data-tool-overlay=false]{width:auto!important}
 
 .ws-grid [data-hide-bottom]{margin-left:auto;flex-shrink:0}
 
@@ -705,6 +707,7 @@ html.dark .ws-repos{--ws-repos-changed:#f0a347;--ws-repos-push:#8aa7ff;--ws-repo
 .ws-resize-shield{position:fixed;inset:0;z-index:99999;user-select:none}
 
 .ws-resizer-tools{top:0;left:0;bottom:0;width:6px;cursor:col-resize}
+.ws-grid>[data-tool-beside=true]>.ws-resizer-tools{left:auto;right:0}
 .ws-grid>[data-maximized=true]>.ws-resizer-tools{display:none}
 
 
