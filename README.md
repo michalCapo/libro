@@ -16,7 +16,8 @@ Quitting Electron stops Libro and its processes as before.
 
 Browser navigation and native DevTools stay in Electron. Electron captures the
 current page, element, or area and normalizes pasted images; the backend saves
-these attachments in private instance storage for agents to read.
+these attachments in the private instance cache folder for agents to read. Each
+new save deletes attachments older than seven days.
 
 
 ## What It Does

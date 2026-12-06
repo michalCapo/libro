@@ -5,10 +5,13 @@ import (
 	"fmt"
 	"image/png"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
+	"time"
 )
 
 // Exact page pixels still come from Electron. The backend owns their storage.
@@ -42,10 +45,12 @@ func saveBackendAttachments(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "attach between 1 and 8 images", http.StatusBadRequest)
 		return
 	}
-	dir, err := libroDataDir()
+	dir, err := attachmentDir()
 	if err == nil {
-		dir = filepath.Join(dir, "attachments")
 		err = os.MkdirAll(dir, 0o700)
+	}
+	if err == nil {
+		removeOldAttachments(dir)
 	}
 	var batch string
 	if err == nil {
@@ -96,4 +101,48 @@ func saveBackendAttachments(w http.ResponseWriter, req *http.Request) {
 	complete = true
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"paths": paths})
+}
+
+// Agents read the images right after the send, so they are cache, not user data.
+func attachmentDir() (string, error) {
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(instanceDir(filepath.Join(cacheDir, "libro")), "attachments"), nil
+}
+
+// Keep a week of images so a resumed agent session can still open them.
+const attachmentMaxAge = 7 * 24 * time.Hour
+
+func removeOldAttachments(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		log.Printf("libro: clean attachments: %v", err)
+		return
+	}
+	for _, entry := range entries {
+		info, err := entry.Info()
+		if err == nil && entry.IsDir() && strings.HasPrefix(entry.Name(), "page-") && time.Since(info.ModTime()) > attachmentMaxAge {
+			if err := os.RemoveAll(filepath.Join(dir, entry.Name())); err != nil {
+				log.Printf("libro: clean attachments: %v", err)
+			}
+		}
+	}
+	// Older versions kept the images in the data folder without any cleanup.
+	dataDir, err := libroDataDir()
+	if err != nil {
+		return
+	}
+	legacy := filepath.Join(dataDir, "attachments")
+	legacyInfo, err := os.Stat(legacy)
+	if err != nil {
+		return
+	}
+	if info, err := os.Stat(dir); err != nil || os.SameFile(info, legacyInfo) {
+		return
+	}
+	if err := os.RemoveAll(legacy); err != nil {
+		log.Printf("libro: clean old attachments: %v", err)
+	}
 }
