@@ -115,7 +115,7 @@ app opens a window or database.
 - Use whatever agent you like. Name it, add its start command, and it shows up next to the built-in ones.
 
 ![Agent commands in Settings: named agents with their start commands](demo/agents-settings.png)
-- The agent panel keeps the width chosen in Settings, so tool panels never resize it. A tool panel beside it is limited to the remaining space. With less than 480px left, the agent panel fills the main area and the tool panel opens over it from the right.
+- The agent panel keeps the width chosen in Settings, so tool panels never resize it. A tool panel beside it is limited to the remaining space. With less than 800px left, the agent panel fills the main area and the tool panel opens over it from the right.
 - All tool panels in a thread share one width. Pick it with the size button in the tab row, from XS (320px) to 2XL (1920px), or MAX. Press `Ctrl + M` to make a panel full width and back. On windows up to 1920px wide, a MAX panel also covers the sidebar; `Ctrl + Shift + E` returns it to its previous size.
 - Hidden panels keep running. Switch away and come back without losing anything.
 

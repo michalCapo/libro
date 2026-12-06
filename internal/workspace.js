@@ -7,7 +7,7 @@
   const dockStates = new Map();
   // Wide windows give the agent a fixed width and tools the rest; a tool narrower than this becomes a side sheet.
   const agentWidths = [720, 840, 960, 1080, 1200];
-  const toolMinWidth = 480;
+  const toolMinWidth = 800;
   function agentWidth() { return agentWidths.includes(prefs.agentWidth) ? prefs.agentWidth : 960; }
   function dockState(grid) {
     const key = grid.dataset.workspaceProject;

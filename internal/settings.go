@@ -478,7 +478,7 @@ func renderWorkspaceSettings() *r.Node {
 				r.Div("ws-settings-row").Render(
 					r.Div("ws-settings-copy").Render(
 						r.El("label", "").Attr("for", "agent-width").Text("Agent panel width"),
-						r.P("").ID("agent-width-help").Text("Tool panels do not change this width. With less than 480px beside the agent panel, the agent panel fills the main area and tool panels open over it from the right."),
+						r.P("").ID("agent-width-help").Text("Tool panels do not change this width. With less than 800px beside the agent panel, the agent panel fills the main area and tool panels open over it from the right."),
 					),
 					r.El("select", "ws-settings-select").ID("agent-width").Attr("aria-describedby", "agent-width-help").Render(
 						r.El("option", "").Attr("value", "720").Text("720 px"),
