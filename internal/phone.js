@@ -413,11 +413,48 @@
       target = null;
     }
   }
-  attach.onclick = () => {
-    if (!open || !open.panel.terminal) return;
+  // A picture copied on the phone, such as a screenshot. The phone's page runs on
+  // localhost, where the browser lets it read the clipboard after asking once.
+  async function clipboardImages() {
+    try {
+      const images = [];
+      for (const item of await navigator.clipboard.read()) {
+        const type = item.types.find(name => name.startsWith('image/'));
+        if (type) images.push(await item.getType(type));
+      }
+      return images;
+    } catch (_) {
+      return [];
+    }
+  }
+  // The key sends a copied picture; without one it opens the picker.
+  let pickNext = false;
+  attach.onclick = async () => {
+    if (!open || !open.panel.terminal || attach.disabled) return;
     target = {id: open.panel.id, terminal: open.panel.terminal};
+    if (pickNext) { pickNext = false; flash(''); picture.click(); return; }
+    attach.disabled = true; // a second tap while the clipboard is read sends nothing twice
+    const copied = await clipboardImages();
+    attach.disabled = false;
+    if (copied.length) { attachImages(copied); return; }
+    // The picker opens only shortly after a tap; a slow answer to the clipboard question ends
+    // that time, so the next tap opens the picker at once.
+    if (navigator.userActivation && !navigator.userActivation.isActive) {
+      pickNext = true;
+      flash('Tap the picture key again to choose a picture.');
+      return;
+    }
     picture.click();
   };
+  // Paste in the terminal, from the keyboard's clipboard or a long press, sends a copied picture too.
+  screen.addEventListener('paste', event => {
+    const files = [...(event.clipboardData?.items || [])].filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter(Boolean);
+    if (!files.length || !open || !open.panel.terminal || attach.disabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    target = {id: open.panel.id, terminal: open.panel.terminal};
+    attachImages(files);
+  }, true);
   picture.addEventListener('change', () => attachImages([...picture.files]));
 
   // xterm scrolls neither by touch nor by wheel on a phone, so a drag or the wheel moves the terminal here.
