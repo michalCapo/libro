@@ -1,5 +1,20 @@
 # Todo: Nová verzia Libro bez prerušenia terminálov a agentov
 
+Stav: implementované. Rozdiely oproti návrhu:
+
+- `libro` je sám držiak (nie odpojený proces); drží port, terminály, control endpoint a Electron. Server
+  (`libro serve`) beží ako jeho dieťa na náhodnom porte a držiak mu preposiela HTTP a WebSockety;
+  bežiace terminály obsluhuje priamo, takže ich spojenie výmenu prežije.
+- Kód je v balíku `internal` (`holder.go`, `holder_rpc.go`, `terminals.go`), RPC je HTTP s tokenom.
+- Stránky sa po výmene obnovia samy: g-sui pri novom `InstanceID` servera stránku znova načíta.
+- Kópie servera (`<data>/servers/libro-<hash>`) robí držiak, nie `make install`; ponechá aktuálnu
+  a predchádzajúcu.
+- Kompatibilitu overuje iba `holderProtocol` (`libro serve --check`). Zmenu kódu držiaka alebo
+  nespätne kompatibilnú migráciu treba označiť zvýšením `holderProtocol`.
+- Neimplementované: výhradný zámok inštancie (rovnaká inštancia na dvoch portoch, ako doteraz),
+  prekreslenie TUI bez zmeny rozmerov, neblokujúce posielanie výstupu pomalým klientom, čakanie
+  na Git operácie mimo `backendActionMu` pri výmene.
+
 ## Overview
 
 Po `make install` beží stále stará verzia Libro, kým sa Libro nereštartuje. Reštart dnes zastaví

@@ -117,6 +117,7 @@ type TerminalManager struct {
 	launchMu     sync.Mutex // serializes launches with StopAll
 	stopped      bool       // set by StopAll, guarded by launchMu
 	stops        uint64     // StopAll count, guarded by launchMu
+	runs         uint64     // launches, guarded by launchMu
 	titleMu      sync.Mutex
 	titles       []AgentTitle // waiting for TakeAgentTitles, in order
 	titleSignal  chan struct{}
@@ -138,6 +139,8 @@ type TerminalSession struct {
 	Command  string
 	Cwd      string
 	Writable bool
+	// Run identifies this launch; a later launch with the same ID has another.
+	Run uint64
 
 	cmd         *exec.Cmd
 	ptyFile     *os.File
@@ -318,6 +321,7 @@ func (tm *TerminalManager) startTerminal(generation uint64, appID, command, cwd 
 	}
 	tm.mu.Unlock()
 
+	tm.runs++
 	shell := userShell()
 	launchCommand, activity, err := prepareAgentActivity(command)
 	if err != nil {
@@ -355,6 +359,7 @@ func (tm *TerminalManager) startTerminal(generation uint64, appID, command, cwd 
 	s := &TerminalSession{
 		ID:            appID,
 		AppID:         appID,
+		Run:           tm.runs,
 		queueTitle:    tm.queueAgentTitle,
 		statusChanged: tm.agentStatusChanged,
 		Command:       command,
@@ -621,16 +626,22 @@ func (tm *TerminalManager) Stop(appID string) {
 // StopSession stops s only while it is still the terminal for its ID, so a
 // late cleanup cannot stop a newer terminal with the same ID.
 func (tm *TerminalManager) StopSession(s *TerminalSession) {
+	tm.StopRun(s.ID, s.Run)
+}
+
+// StopRun stops the terminal id only while it is still launch run.
+func (tm *TerminalManager) StopRun(id string, run uint64) {
 	tm.mu.Lock()
-	current := tm.sessions[s.ID] == s
+	s := tm.sessions[id]
+	current := s != nil && s.Run == run
 	if current {
-		delete(tm.sessions, s.ID)
-		delete(tm.logs, s.ID)
+		delete(tm.sessions, id)
+		delete(tm.logs, id)
 	}
 	tm.mu.Unlock()
 	if current {
 		s.close(true)
-		log.Printf("terminal stopped for app %s", s.ID)
+		log.Printf("terminal stopped for app %s", id)
 	}
 }
 
@@ -670,6 +681,19 @@ func (tm *TerminalManager) AgentSession(id string) (string, bool) {
 	s.agentMu.Lock()
 	defer s.agentMu.Unlock()
 	return s.agentSessionID, true
+}
+
+// Running lists the IDs of terminals with a live process session.
+func (tm *TerminalManager) Running() []string {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	ids := make([]string, 0, len(tm.sessions))
+	for id, s := range tm.sessions {
+		if !s.isClosed() {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (tm *TerminalManager) IsRunning(id string) bool {
@@ -969,8 +993,23 @@ func (s *TerminalSession) handleMessage(c *terminalClient, msg terminalWSMessage
 	}
 }
 
-// RegisterTerminalRoutes mounts the native PTY WebSocket endpoint.
-func RegisterTerminalRoutes(app *r.App, tm *TerminalManager, allowed func(sid, terminalID string) bool) {
+// ServeLiveTerminal connects a terminal socket to its running PTY. It reports
+// false, without answering, when the request is no such socket.
+func (tm *TerminalManager) ServeLiveTerminal(w http.ResponseWriter, req *http.Request) bool {
+	if !strings.HasPrefix(req.URL.Path, "/terminal/ws/") {
+		return false
+	}
+	s := tm.session(terminalIDFromPath(req.URL.Path))
+	if s == nil || s.isClosed() {
+		return false
+	}
+	serveTerminalWS(w, req, s)
+	return true
+}
+
+// RegisterTerminalRoutes answers terminal sockets that the holder, which
+// serves running terminals (ServeLiveTerminal), passes on.
+func RegisterTerminalRoutes(app *r.App, allowed func(sid, terminalID string) bool) {
 	app.GET("/terminal/ws/", func(w http.ResponseWriter, req *http.Request) {
 		terminalID := terminalIDFromPath(req.URL.Path)
 		sid := req.URL.Query().Get("sid")
@@ -978,14 +1017,8 @@ func RegisterTerminalRoutes(app *r.App, tm *TerminalManager, allowed func(sid, t
 			http.Error(w, "missing terminal id", http.StatusBadRequest)
 			return
 		}
-		// Check the live pty first. If a terminal session is actually running,
-		// allow the connection regardless of session-membership bookkeeping
-		// state. The 403/404 split then reflects the truth: 404 = the pty is
-		// not running, 403 = the client asked for an id we have never seen.
-		if s := tm.session(terminalID); s != nil && !s.isClosed() {
-			serveTerminalWS(w, req, s)
-			return
-		}
+		// The 403/404 split reflects the truth: 404 = the pty is not
+		// running, 403 = the client asked for an id we have never seen.
 		if allowed != nil && !allowed(sid, terminalID) {
 			http.Error(w, "terminal not found", http.StatusForbidden)
 			return

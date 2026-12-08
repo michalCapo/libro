@@ -74,7 +74,7 @@ func TestBackendToolTransportAndScope(t *testing.T) {
 	sm.backendSID = sid
 	app := r.NewApp()
 	t.Cleanup(func() { _ = app.Close() })
-	cleanup, err := startBackendControl(app)
+	cleanup, err := startControlEndpoint(func(token string) http.Handler { return backendControlHandler(app, token, sid) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +143,7 @@ func TestBackendDescriptorCleanupKeepsNewInstance(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	app := r.NewApp()
 	t.Cleanup(func() { _ = app.Close() })
-	cleanup, err := startBackendControl(app)
+	cleanup, err := startControlEndpoint(func(token string) http.Handler { return backendControlHandler(app, token, sid) })
 	if err != nil {
 		t.Fatal(err)
 	}

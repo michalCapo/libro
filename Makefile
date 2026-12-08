@@ -329,6 +329,17 @@ install: ## Build and install Libro locally
 	ln -sf "$$LIBRO_DIR/$$BIN_NAME" "$$INSTALL_DIR/$$BIN_NAME"
 	ok "Installed to $$LIBRO_DIR (symlink at $$INSTALL_DIR/$$BIN_NAME)"
 
+	# A running Libro loads the new build; its terminals and agents keep running.
+	# Named and --dev instances are left alone.
+	if reload_output=$$(env -u LIBRO_INSTANCE -u LIBRO_PORT "$$LIBRO_DIR/$$BIN_NAME" reload 2>&1); then
+	    ok "Running Libro reloaded with the new build"
+	    if [[ "$$APP_FILES_CHANGED" == true ]]; then
+	        info "Desktop files changed; run 'libro restart' to use them (stops terminals and agents)"
+	    fi
+	elif [[ "$$reload_output" != *"start Libro first"* ]]; then
+	    info "Running Libro kept its build: $$reload_output"
+	fi
+
 	# ---------------------------------------------------------------------------
 	# Desktop integration (Linux)
 	# ---------------------------------------------------------------------------

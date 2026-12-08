@@ -605,8 +605,8 @@ func projectNameForPath(sid, path string) (string, bool) {
 }
 
 var (
-	sm                  = NewStateManager()
-	tm                  = components.NewTerminalManager()
+	sm                                  = NewStateManager()
+	tm                  terminalManager = components.NewTerminalManager()
 	shutdownCleanupOnce sync.Once
 	signalHandlerOnce   sync.Once
 )
@@ -664,22 +664,41 @@ func loopbackHostOnly(next http.Handler) http.Handler {
 	})
 }
 
-// Run initializes and starts the Libro application server.
-func Run(assets embed.FS, desktop bool) error {
-	listener, err := net.Listen("tcp", listenAddress())
+// RunServer runs the Libro server under the holder (see RunHolder), which
+// keeps the terminals and passes requests on. `serve --check` tells a holder
+// whether this build can replace its server.
+func RunServer(assets embed.FS, args []string) error {
+	if len(args) == 1 && args[0] == "--check" {
+		fmt.Printf("libro-server %d\n", holderProtocol)
+		return nil
+	}
+	holderURL, token := os.Getenv("LIBRO_HOLDER_URL"), os.Getenv("LIBRO_HOLDER_TOKEN")
+	if holderURL == "" || token == "" {
+		return errors.New("libro serve runs only under libro")
+	}
+	desktopWindow = os.Getenv("LIBRO_DESKTOP") == "1"
+	start := os.Getenv("LIBRO_SERVER_START")
+	installedExecutable = os.Getenv("LIBRO_INSTALLED")
+	// Commands the server runs do not need the holder's address.
+	for _, name := range []string{"LIBRO_HOLDER_URL", "LIBRO_HOLDER_TOKEN", "LIBRO_DESKTOP", "LIBRO_SERVER_START", "LIBRO_INSTALLED"} {
+		_ = os.Unsetenv(name)
+	}
+	terminals := newHolderTerminals(holderURL, token)
+	if err := terminals.call("hello", holderProtocol, nil); err != nil {
+		return err
+	}
+	tm = terminals
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return fmt.Errorf("start Libro on port %s: %w", Port(), err)
+		return err
 	}
 	defer func() { _ = listener.Close() }()
 
-	desktopWindow = desktop
 	installShutdownSignalHandler()
-	addShellPath()
-	installBundledTools()
 	InitDB()
 	defer CloseDB()
-	defer CleanupRuntime()
-	tm.SetReplayOutput(true)
+	// Terminals stop only when the holder quits Libro, not when this server fails.
+	defer sm.flushLayout()
 	backendSessionID()
 	app := r.NewApp()
 	app.Title = "Libro"
@@ -1624,7 +1643,7 @@ func Run(assets embed.FS, desktop bool) error {
 		return resp, nil
 	})
 
-	components.RegisterTerminalRoutes(app, tm, func(sid, terminalID string) bool {
+	components.RegisterTerminalRoutes(app, func(sid, terminalID string) bool {
 		return sm.TerminalBelongsToSession(sid, terminalID)
 	})
 
@@ -1650,31 +1669,72 @@ func Run(assets embed.FS, desktop bool) error {
 		}
 	})
 
-	cleanup, err := startBackendControl(app)
-	if err != nil {
-		return fmt.Errorf("start backend controls: %w", err)
+	// Agents update once per start of Libro, not when the server is replaced.
+	stopUpdates := func() {}
+	if start == "start" {
+		stopUpdates = startAgentUpdates(app)
 	}
-	defer cleanup()
-	stopUpdates := startAgentUpdates(app)
 	stopGitRefresh := startProjectGitRefresh(app)
 	stopAgentEvents := startAgentEvents(app)
 	backendCleanupMu.Lock()
-	backendCleanup = func() { cleanup(); stopUpdates(); stopGitRefresh(); stopAgentEvents() }
+	backendCleanup = func() { stopUpdates(); stopGitRefresh(); stopAgentEvents() }
 	backendCleanupMu.Unlock()
 	defer stopBackend()
+	// Terminals that kept running while the server was replaced are adopted.
 	backendActionMu.Lock()
+	stopOrphanTerminals(backendSessionID())
 	resumeBackendTerminals(backendSessionID())
 	backendActionMu.Unlock()
-	if desktop {
-		go func() {
-			<-OpenDesktop("http://localhost:" + Port())
-			CleanupRuntime()
-			CloseDB()
-			os.Exit(0)
-		}()
+	go terminals.watchEvents(func() {
+		log.Printf("libro: the holder ended; quitting")
+		stopBackend()
+		sm.flushLayout()
+		CloseDB()
+		os.Exit(1)
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/_libro/control/", http.StripPrefix("/_libro/control", backendControlHandler(app, token, backendSessionID())))
+	mux.Handle("/_libro/holder", holderCommandHandler(token))
+	mux.Handle("/", loopbackHostOnly(phoneRedirect(app.Handler())))
+	if err := terminals.call("ready", listener.Addr().String(), nil); err != nil {
+		return err
 	}
-	log.Printf("Libro listening on http://localhost:%s", Port())
-	return http.Serve(listener, loopbackHostOnly(phoneRedirect(app.Handler())))
+	return http.Serve(listener, mux)
+}
+
+// holderCommandHandler ends this server when the holder asks: detach for a
+// newer server, which keeps the terminals, or shutdown, which stops them.
+func holderCommandHandler(token string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !authorized(req, token) || req.Method != http.MethodPost {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		action, err := decodeHolderArgs[string](req)
+		switch {
+		case err == nil && action == "detach":
+			// Running actions finish and no new one starts; the locks are never released.
+			backendActionMu.Lock()
+			stopBackend()
+			// Events not yet delivered stay with the holder for the next server.
+			if terminals, ok := tm.(*holderTerminals); ok {
+				terminals.dispatchMu.Lock()
+			}
+			sm.flushLayout()
+			closeNavigationServers()
+		case err == nil && action == "shutdown":
+			CleanupRuntime()
+		default:
+			http.Error(w, "unknown command", http.StatusBadRequest)
+			return
+		}
+		CloseDB()
+		w.WriteHeader(http.StatusNoContent)
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		os.Exit(0)
+	})
 }
 
 // ensureScheme adds http:// for local URLs and https:// for everything else.

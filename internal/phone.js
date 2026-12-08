@@ -273,6 +273,8 @@
     const same = open && open.panel.id === panel.id && open.panel.terminal === panel.terminal && open.el;
     if (!same) closeTerminal();
     open = {thread, panel, el: same ? open.el : null};
+    // A reload, such as after a new Libro version, returns to this panel.
+    try { sessionStorage.setItem('libro.phone.panel', JSON.stringify({thread: thread.id, panel: panel.id})); } catch (_) {}
     root.dataset.view = 'panel';
     title.textContent = threadTitle(thread);
     // Without tabs, the subtitle names the shown panel when the thread has more than one.
@@ -410,6 +412,8 @@
   if (threads.some(item => item.id === start)) {
     // The back gesture returns to the list, not out of Libro.
     history.replaceState(null, '', location.pathname);
-    show(start, '', true);
+    let saved = {};
+    try { saved = JSON.parse(sessionStorage.getItem('libro.phone.panel')) || {}; } catch (_) {}
+    show(start, saved.thread === start ? saved.panel : '', true);
   } else showList();
 })();

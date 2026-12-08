@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// Layout versions only gain fields. Runtime PTY and application port state is
-// deliberately excluded so reopening a page cannot revive project commands.
+// Layout versions only gain fields. Applications and managed agents are kept
+// only while their terminals still run, after the server was replaced; a new
+// start of Libro never revives them.
 type savedLayout struct {
 	V             int
 	ActiveProject string
@@ -37,6 +38,7 @@ type savedApp struct {
 	Writable                                        bool
 	ApplicationPath                                 string
 	ApplicationPerThread                            bool
+	ApplicationPort                                 int
 	SessionID, AgentModel, AgentEffort              string
 }
 
@@ -45,7 +47,7 @@ func saveApp(app Application) savedApp {
 		ID: app.ID, PluginID: app.PluginID, Dock: app.Dock, Name: app.Name,
 		Command: app.Command, URL: app.URL, IconURL: app.IconURL, Type: app.Type,
 		Width: app.Width, PreviousWidth: app.PreviousWidth, Writable: app.Writable,
-		ApplicationPath: app.ApplicationPath, ApplicationPerThread: app.ApplicationPerThread,
+		ApplicationPath: app.ApplicationPath, ApplicationPerThread: app.ApplicationPerThread, ApplicationPort: app.ApplicationPort,
 		SessionID: app.SessionID, AgentModel: app.AgentModel, AgentEffort: app.AgentEffort,
 	}
 }
@@ -239,17 +241,21 @@ func (sm *StateManager) restoreLayout(sid string) {
 		}
 		snapshot := &projectSnapshot{}
 		for i, saved := range workspace.Apps {
-			if n, err := strconv.Atoi(strings.TrimPrefix(saved.ID, "app-")); strings.HasPrefix(saved.ID, "app-") && err == nil && n > sm.nextID {
-				sm.nextID = n
-			}
-			// Managed child agents have no command to start again. Notes panels no longer exist.
-			if saved.PluginID == "project-command" || saved.PluginID == "notes" || saved.Type == AppTypeTerminal && saved.Command == "" {
+			sm.reserveAppID(saved.ID)
+			// Applications and managed child agents have no command to start
+			// again; they stay only while still running. Notes panels no longer exist.
+			kept := saved.PluginID == "project-command" || saved.Type == AppTypeTerminal && saved.Command == ""
+			if saved.PluginID == "notes" || kept && !tm.IsRunning(saved.ID) {
 				continue
+			}
+			app := saved.application()
+			if kept {
+				app.TerminalReady, app.TerminalID, app.ApplicationPort = true, app.ID, saved.ApplicationPort
 			}
 			if i <= workspace.SelectedIndex {
 				snapshot.SelectedIndex = len(snapshot.Apps)
 			}
-			snapshot.Apps = append(snapshot.Apps, saved.application())
+			snapshot.Apps = append(snapshot.Apps, app)
 		}
 		// A workspace with nothing left to reopen stays closed.
 		if len(snapshot.Apps) == 0 {
@@ -273,6 +279,46 @@ func (sm *StateManager) restoreLayout(sid string) {
 		delete(state.snapshots, state.ActiveProject)
 	}
 	state.renderedProjects = map[string]bool{state.ActiveProject: true}
+}
+
+// reserveAppID keeps new panels from taking id; it requires sm.mu.
+func (sm *StateManager) reserveAppID(id string) {
+	if n, err := strconv.Atoi(strings.TrimPrefix(id, "app-")); strings.HasPrefix(id, "app-") && err == nil && n > sm.nextID {
+		sm.nextID = n
+	}
+}
+
+// stopOrphanTerminals stops running terminals that no panel of the restored
+// workspace shows, for example one started just before the server crashed and
+// before the layout was saved, or one of a workspace that cannot open again.
+// New panels never take the ID of a running terminal.
+func stopOrphanTerminals(sid string) {
+	running := tm.Running()
+	if len(running) == 0 {
+		return
+	}
+	known := make(map[string]bool)
+	sm.mu.Lock()
+	if state := sm.states[sid]; state != nil {
+		for _, app := range state.Apps {
+			known[app.ID] = true
+		}
+		for _, snapshot := range state.snapshots {
+			for _, app := range snapshot.Apps {
+				known[app.ID] = true
+			}
+		}
+	}
+	for _, id := range running {
+		sm.reserveAppID(id)
+	}
+	sm.mu.Unlock()
+	for _, id := range running {
+		if !known[id] {
+			log.Printf("libro: stopping terminal %s, which no panel shows", id)
+			tm.Stop(id)
+		}
+	}
 }
 
 // Use the existing app.hydrate action when a restored workspace is shown.

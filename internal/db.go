@@ -92,14 +92,20 @@ func libroBaseDataDir() (string, error) {
 	}
 }
 
+// installedExecutable is the installed Libro binary; the server runs from a copy.
+var installedExecutable string
+
 func migrateLegacyDB(dbPath string) {
 	if fileExists(dbPath) {
 		return
 	}
 
-	exe, err := os.Executable()
-	if err != nil {
-		return
+	exe := installedExecutable
+	if exe == "" {
+		var err error
+		if exe, err = os.Executable(); err != nil {
+			return
+		}
 	}
 	legacyPath := filepath.Join(filepath.Dir(exe), "libro.db")
 	if legacyPath == dbPath || !fileExists(legacyPath) {

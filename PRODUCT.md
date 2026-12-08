@@ -28,7 +28,7 @@ Projects and agent threads stay on the left. Each thread has one or more center 
 
 ## Restore on start
 
-Quitting stops all terminals, agents, and applications. On start, Libro restores the saved layout: open projects and threads, the active workspace, and panels with their dock, order, width, name, and selection. Agents resume their session with the saved model and effort; the user types "continue" to go on. Applications are not started again. One layout is saved per instance, and only the first window restores it. Reloading a window keeps its session. Workspaces whose project, thread, or path is gone are dropped.
+Quitting stops all terminals, agents, and applications. Installing a new build (`make install`, or `libro reload` after installing) replaces only the server: terminals, agents and applications keep running, and open windows and phone pages reload with the new version. A build that fails to start is replaced by the previous one again. Changes to terminals, agent integration, the holder protocol or the desktop files need `libro restart`. On start, Libro restores the saved layout: open projects and threads, the active workspace, and panels with their dock, order, width, name, and selection. Agents resume their session with the saved model and effort; the user types "continue" to go on. Applications are not started again. One layout is saved per instance, and only the first window restores it. Reloading a window keeps its session. Workspaces whose project, thread, or path is gone are dropped.
 
 ## Application instances
 

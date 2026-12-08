@@ -23,6 +23,10 @@ func controlConnectionPath() (string, error) {
 
 // agentControlCommand sends tools directly to the backend.
 func agentControlCommand(command json.RawMessage) (json.RawMessage, error) {
+	return agentControlRequest(command, 30*time.Second)
+}
+
+func agentControlRequest(command json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
 	path, err := controlConnectionPath()
 	if err != nil {
 		return nil, err
@@ -47,7 +51,7 @@ func agentControlCommand(command json.RawMessage) (json.RawMessage, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+connection.Token)
 	req.Header.Set("Content-Type", "application/json")
-	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
 	response, err := client.Do(req)
 	if err != nil {
@@ -100,11 +104,11 @@ func RunMCP(in io.Reader, out io.Writer) error {
 		reply := map[string]any{"jsonrpc": "2.0", "id": request.ID}
 		switch request.Method {
 		case "initialize":
-			reply["result"] = map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "libro", "version": "1.0.0"}, "instructions": applicationHelp + "\n" + childrenHelp + "\n" + threadHelp + "\n" + reposHelp + "\n" + restartHelp}
+			reply["result"] = map[string]any{"protocolVersion": "2024-11-05", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "libro", "version": "1.0.0"}, "instructions": applicationHelp + "\n" + childrenHelp + "\n" + threadHelp + "\n" + reposHelp + "\n" + reloadHelp + "\n" + restartHelp}
 		case "ping":
 			reply["result"] = map[string]any{}
 		case "tools/list":
-			reply["result"] = map[string]any{"tools": []any{map[string]any{"name": "application", "description": applicationHelp, "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"status", "start", "restart", "stop", "logs"}}}, "required": []string{"action"}, "additionalProperties": false}}, childrenTool(), threadTool(), reposTool(), restartTool()}}
+			reply["result"] = map[string]any{"tools": []any{map[string]any{"name": "application", "description": applicationHelp, "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "enum": []string{"status", "start", "restart", "stop", "logs"}}}, "required": []string{"action"}, "additionalProperties": false}}, childrenTool(), threadTool(), reposTool(), reloadTool(), restartTool()}}
 		case "tools/call":
 			var result json.RawMessage
 			var err error
@@ -117,6 +121,8 @@ func RunMCP(in io.Reader, out io.Writer) error {
 				result, err = scopedApplicationCommand(request.Params.Arguments, applicationScope)
 			case "repositories":
 				result, err = agentControlCommand(json.RawMessage(`{"action":"repositories"}`))
+			case "reload":
+				result, err = reloadCommand()
 			case "restart":
 				result, err = agentControlCommand(json.RawMessage(`{"action":"restart"}`))
 			default:

@@ -3524,6 +3524,11 @@ func terminalFrameSetupJS() string {
 						ws.onopen = function() {
 							controller.attempts = 0;
 							setStatus(el, '');
+							// The server sends recent output again, so a reconnect starts from a clean screen.
+							if (controller.opened) term.reset();
+							controller.opened = true;
+							// Answers to queries in old output must not reach the process; see 'ready'.
+							controller.replaying = true;
 							// A new socket is a new client on the server, which needs this page's size.
 							controller.lastCols = controller.lastRows = 0;
 							scheduleFitTerminal(el, true, 0);
@@ -3544,6 +3549,8 @@ func terminalFrameSetupJS() string {
 							}
 							var msg;
 							try { msg = JSON.parse(raw); } catch (err) { return; }
+							// Recent output comes before ready; once xterm has drawn it, input is the user's again.
+							if (msg.type === 'ready') { term.write('', function() { controller.replaying = false; }); return; }
 							if (msg.type === 'process-status') {
                                 el.dataset.processStatus = msg.data;
                                 window.dispatchEvent(new Event('libro-process-status'));
@@ -3572,6 +3579,7 @@ func terminalFrameSetupJS() string {
 							else if (msg.type === 'error') term.write('\r\n[terminal error: ' + (msg.message || 'unknown') + ']\r\n');
 						};
 						ws.onclose = function() {
+							controller.replaying = false;
                             delete el.dataset.processStatus;
                             window.dispatchEvent(new Event('libro-process-status'));
 							if (window.__libroAgentStatuses) delete window.__libroAgentStatuses[appID];
@@ -3599,6 +3607,7 @@ func terminalFrameSetupJS() string {
                     }
 
 					term.onData(function(data) {
+						if (controller.replaying) return;
 						data = stripTerminalFocusReports(data);
 						if (!data) return;
 						sendTerminalInput(controller, data);

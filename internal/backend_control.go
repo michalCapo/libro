@@ -2,7 +2,6 @@ package libro
 
 import (
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,9 +17,9 @@ import (
 	r "github.com/michalCapo/g-sui/ui"
 )
 
-// startBackendControl exposes only local agent tools, never a public HTTP route.
-// The descriptor is private to the server account and its child processes.
-func startBackendControl(app *r.App) (func(), error) {
+// startControlEndpoint exposes only local agent tools, never a public HTTP route.
+// The descriptor is private to the account and its child processes.
+func startControlEndpoint(handler func(token string) http.Handler) (func(), error) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
@@ -61,7 +60,8 @@ func startBackendControl(app *r.App) (func(), error) {
 		_ = listener.Close()
 		return nil, err
 	}
-	server := &http.Server{Handler: backendControlHandler(app, token, backendSessionID()), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	// No write timeout: a command waits while the server is replaced.
+	server := &http.Server{Handler: handler(token), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
 	go func() {
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("libro: backend control: %v", err)
@@ -81,7 +81,7 @@ func startBackendControl(app *r.App) (func(), error) {
 
 func backendControlHandler(app *r.App, token, sid string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		if request.Header.Get("Origin") != "" || subtle.ConstantTimeCompare([]byte(request.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+		if !authorized(request, token) {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

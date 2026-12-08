@@ -1,7 +1,6 @@
 package libro
 
 import (
-	"embed"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -74,7 +73,7 @@ func TestOccupiedPortFailsBeforeDatabase(t *testing.T) {
 	t.Setenv("LIBRO_INSTANCE", "dev")
 	dir := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", dir)
-	if err := Run(embed.FS{}, false); err == nil {
+	if err := RunHolder(false); err == nil {
 		t.Fatal("expected occupied port error")
 	}
 	entries, err := os.ReadDir(dir)

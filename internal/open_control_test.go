@@ -2,6 +2,7 @@ package libro
 
 import (
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +67,7 @@ func TestOpenCLIThroughBackendControl(t *testing.T) {
 	sm.Get(sid).Apps = []Application{{ID: "app-1", Type: AppTypeTerminal, Command: "vime"}}
 	app := r.NewApp()
 	t.Cleanup(func() { _ = app.Close() })
-	cleanup, err := startBackendControl(app)
+	cleanup, err := startControlEndpoint(func(token string) http.Handler { return backendControlHandler(app, token, sid) })
 	if err != nil {
 		t.Fatal(err)
 	}

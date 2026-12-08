@@ -60,13 +60,17 @@ func main() {
 			err = libro.RunReposCLI(args[1:], os.Stdout)
 		case "restart":
 			err = libro.RunRestartCLI(args[1:], os.Stdout)
+		case "reload":
+			err = libro.RunReloadCLI(args[1:], os.Stdout)
+		case "serve":
+			err = libro.RunServer(assets, args[1:])
 		case "mcp":
 			err = libro.RunMCP(os.Stdin, os.Stdout)
 		default:
 			err = fmt.Errorf("unknown command: %s", args[0])
 		}
 	} else {
-		err = libro.Run(assets, !*noDesktop)
+		err = libro.RunHolder(!*noDesktop)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
