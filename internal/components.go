@@ -2901,8 +2901,11 @@ func projectsJS(state *AppState) r.Result {
 var projectsVersionStart = time.Now()
 
 func projectItemsJS(state *AppState, all []jsProject) r.Result {
-	nodes := projectScriptNodesFor(state, all)
-	return r.Result{}.Append(ActionEffectsID, nodes[0]).Append(ActionEffectsID, nodes[1])
+	var result r.Result
+	for _, node := range projectScriptNodesFor(state, all) {
+		result = result.Append(ActionEffectsID, node)
+	}
+	return result
 }
 
 func projectScriptNodes(state *AppState) []*r.Node {
@@ -2915,9 +2918,13 @@ func projectScriptNodesFor(state *AppState, all []jsProject) []*r.Node {
 	if url == "" {
 		url = applicationURL(settings.Port)
 	}
-	// An action's reply can reach the browser after a newer background update.
-	version := projectsVersionStart.UnixMicro() + time.Since(projectsVersionStart).Microseconds()
-	return []*r.Node{clientScriptNode("if(!(props[1]<(window.__libroProjectsVersion||0)))window.__libroThreads=props[0];", state.Threads, version), clientScriptNode("if(!(props[6]<(window.__libroProjectsVersion||0))){window.__libroProjectsVersion=props[6];window.__libroActiveProject=props[0];window.__libroApplicationURL=props[1];window.__libroProjects=props[2];window.__libroApplicationURLs=props[3];window.__libroPanels=props[4];window.__libroHistoryProject=props[5];if(window.libroWorkspace)libroWorkspace.refresh();}", state.ActiveProject, url, all, applicationBrowserURLs(state), workspacesWithPanels(state), state.parentProjectScope(state.ActiveProject), version)}
+	version := projectsVersion()
+	return []*r.Node{clientScriptNode("if(!(props[1]<(window.__libroProjectsVersion||0)))window.__libroThreads=props[0];", state.Threads, version), clientScriptNode("if(!(props[6]<(window.__libroProjectsVersion||0))){window.__libroProjectsVersion=props[6];window.__libroActiveProject=props[0];window.__libroApplicationURL=props[1];window.__libroProjects=props[2];window.__libroApplicationURLs=props[3];window.__libroPanels=props[4];window.__libroHistoryProject=props[5];if(window.libroWorkspace)libroWorkspace.refresh();}", state.ActiveProject, url, all, applicationBrowserURLs(state), workspacesWithPanels(state), state.parentProjectScope(state.ActiveProject), version), workspaceAgentsNode(workspaceAgents(state))}
+}
+
+// projectsVersion orders updates: an action's reply can reach the browser after a newer background update.
+func projectsVersion() int64 {
+	return projectsVersionStart.UnixMicro() + time.Since(projectsVersionStart).Microseconds()
 }
 
 // workspacesWithPanels lists open workspaces that have at least one panel.

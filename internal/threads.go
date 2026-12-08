@@ -1,6 +1,7 @@
 package libro
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -297,37 +298,90 @@ func registerThreadActions(app *r.App, switchWorkspace func(string, string, stri
 	})
 }
 
-// startAgentTitles describes threads with their agents' titles. The backend
-// does it, so a thread no window shows, such as one made on the phone, gets its
-// description too, and every window shows it.
-func startAgentTitles(app *r.App) context.CancelFunc {
+// startAgentEvents describes threads with their agents' titles and sends every
+// window the agents' status. The backend does it, so a thread no window shows,
+// such as one made on the phone, gets its description and status too.
+func startAgentEvents(app *r.App) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
 	terminals := tm
+	// An event does not restore a workspace that is not loaded.
+	loaded := func() string {
+		sm.backendMu.Lock()
+		defer sm.backendMu.Unlock()
+		return sm.backendSID
+	}
+	broadcast := func(update r.Result) {
+		if err := app.Broadcast(update); err != nil {
+			log.Printf("libro: agent update: %v", err)
+		}
+	}
 	go func() {
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-terminals.AgentTitleSignal():
-			}
-			for _, title := range terminals.TakeAgentTitles() {
-				backendActionMu.Lock()
-				if ctx.Err() == nil {
-					// A title does not restore a workspace that is not loaded.
-					sm.backendMu.Lock()
-					sid := sm.backendSID
-					sm.backendMu.Unlock()
-					if update := applyAgentTitle(sid, title); !update.Empty() {
-						if err := app.Broadcast(update); err != nil {
-							log.Printf("libro: thread description update: %v", err)
+				for _, title := range terminals.TakeAgentTitles() {
+					backendActionMu.Lock()
+					if ctx.Err() == nil {
+						if update := applyAgentTitle(loaded(), title); !update.Empty() {
+							broadcast(update)
 						}
 					}
+					backendActionMu.Unlock()
+				}
+			case <-terminals.AgentStatusSignal():
+				backendActionMu.Lock()
+				if sid := loaded(); ctx.Err() == nil && sid != "" {
+					broadcast(r.Result{}.Append(ActionEffectsID, workspaceAgentsNode(workspaceAgents(sm.Get(sid)))))
 				}
 				backendActionMu.Unlock()
 			}
 		}
 	}()
 	return cancel
+}
+
+// workspaceAgents maps each open workspace to the status of its agents, by
+// panel. Windows use it for threads they have not rendered.
+func workspaceAgents(state *AppState) map[string]map[string]string {
+	type agent struct{ workspace, id, terminal string }
+	var agents []agent
+	sm.mu.RLock()
+	add := func(workspace string, apps []Application) {
+		if state.closedWorkspaces[workspace] {
+			return
+		}
+		for _, app := range apps {
+			// Only agents open in the main area, and the check needs no plugin lookup.
+			if app.Type == AppTypeTerminal && app.Dock == "center" {
+				agents = append(agents, agent{workspace, app.ID, cmp.Or(app.TerminalID, app.ID)})
+			}
+		}
+	}
+	add(state.ActiveProject, state.Apps)
+	for workspace, snapshot := range state.snapshots {
+		if workspace != state.ActiveProject && snapshot != nil {
+			add(workspace, snapshot.Apps)
+		}
+	}
+	sm.mu.RUnlock()
+	statuses := map[string]map[string]string{}
+	for _, agent := range agents {
+		status := tm.AgentStatus(agent.terminal)
+		if status == "" {
+			continue
+		}
+		if statuses[agent.workspace] == nil {
+			statuses[agent.workspace] = map[string]string{}
+		}
+		statuses[agent.workspace][agent.id] = status
+	}
+	return statuses
+}
+
+func workspaceAgentsNode(agents map[string]map[string]string) *r.Node {
+	return clientScriptNode("if(props[1]<(window.__libroAgentsVersion||0))return;window.__libroAgentsVersion=props[1];window.__libroWorkspaceAgents=props[0];window.dispatchEvent(new Event('libro-agent-status'));", agents, projectsVersion())
 }
 
 // applyAgentTitle requires backendActionMu. Only an agent in the main area names its thread.

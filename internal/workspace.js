@@ -1099,13 +1099,17 @@
       tone.start(at); tone.stop(at + 0.54);
     });
   }
+  const backendAgentStatuses = () => Object.assign({}, ...Object.values(window.__libroWorkspaceAgents || {}));
   let previousAgentStatuses = {...window.__libroAgentStatuses};
+  let previousBackendStatuses = backendAgentStatuses();
   function notifyAgentDone() {
-    const statuses = window.__libroAgentStatuses || {};
-    for (const [id, status] of Object.entries(statuses)) {
-      if (status === 'done' && previousAgentStatuses[id] === 'working') playDoneSound();
-    }
+    const statuses = window.__libroAgentStatuses || {}, backend = backendAgentStatuses();
+    const finished = (current, previous, id) => current[id] === 'done' && previous[id] === 'working';
+    // An agent the page shows chimes from its terminal only, so it never chimes twice.
+    if (Object.keys(statuses).some(id => finished(statuses, previousAgentStatuses, id)) ||
+      Object.keys(backend).some(id => finished(backend, previousBackendStatuses, id) && !document.getElementById('frame-' + id))) playDoneSound();
     previousAgentStatuses = {...statuses};
+    previousBackendStatuses = backend;
   }
   window.addEventListener('libro-agent-status', notifyAgentDone);
   function saveNotificationSound(value) {
@@ -1180,13 +1184,21 @@
     prefs.allProjects = show; save(); refresh();
   }
   const acknowledgedAgents = new Set();
+  // The page knows the status of agents it shows from their terminals. The backend reports every agent,
+  // which covers threads the page has not rendered and terminals that lost their connection.
+  function agentStatuses() {
+    return Object.assign({}, ...Object.values(window.__libroWorkspaceAgents || {}), window.__libroAgentStatuses);
+  }
+  const agentStatus = id => agentStatuses()[id];
+  // The agents of a workspace: its rendered frames, otherwise the ones the backend reports.
+  function workspaceAgentIDs(key, grid) {
+    return grid ? frames(grid).filter(frame => frame.dataset.dock === 'center').map(frame => frame.dataset.appId) : Object.keys(window.__libroWorkspaceAgents?.[key] || {});
+  }
   function acknowledgeProjectActivity(key) {
     const grid = [...document.querySelectorAll('[data-workspace-project]')].find(grid => grid.dataset.workspaceProject === key);
-    if (!grid) return;
     let changed = false;
-    frames(grid).forEach(frame => {
-      const id = frame.dataset.appId;
-      if (window.__libroAgentStatuses?.[id] === 'done' && !acknowledgedAgents.has(id)) {
+    workspaceAgentIDs(key, grid).forEach(id => {
+      if (agentStatus(id) === 'done' && !acknowledgedAgents.has(id)) {
         acknowledgedAgents.add(id);
         changed = true;
       }
@@ -1197,7 +1209,7 @@
     const thread = event.target.closest?.('.ws-project-agent, [data-app-id]');
     const id = thread?.dataset.agentId || thread?.dataset.appId;
     if (id) {
-      if (window.__libroAgentStatuses?.[id] === 'done') {
+      if (agentStatus(id) === 'done') {
         acknowledgedAgents.add(id);
         renderProjectActivity();
       }
@@ -1214,7 +1226,7 @@
     document.addEventListener(type, acknowledgeProjectInteraction, {capture:true, passive:true});
   });
   function renderProjectActivity() {
-    const statuses = window.__libroAgentStatuses || {};
+    const statuses = agentStatuses();
     for (const id of acknowledgedAgents) {
       if (statuses[id] !== 'done') acknowledgedAgents.delete(id);
     }
@@ -1238,12 +1250,17 @@
       tab.setAttribute('aria-label', tab.querySelector('span').textContent + (status ? ': ' + status : ''));
     });
     const projects = new Map();
+    const workspaceState = ids => {
+      const states = ids.map(id => acknowledgedAgents.has(id) && statuses[id] === 'done' ? 'idle' : statuses[id]);
+      return states.includes('working') ? 'working' : states.includes('done') && states.every(state => state === 'done' || state === 'idle') ? 'done' : '';
+    };
     document.querySelectorAll('[data-workspace-project]').forEach(grid => {
-      const agents = frames(grid).filter(frame => frame.dataset.dock === 'center');
-      const states = agents.map(frame => acknowledgedAgents.has(frame.dataset.appId) && statuses[frame.dataset.appId] === 'done' ? 'idle' : statuses[frame.dataset.appId]);
-      projects.set(grid.dataset.workspaceProject, states.includes('working') ? 'working' :
-        states.includes('done') && states.every(state => state === 'done' || state === 'idle') ? 'done' : '');
+      projects.set(grid.dataset.workspaceProject, workspaceState(workspaceAgentIDs(grid.dataset.workspaceProject, grid)));
     });
+    // Threads this page has not rendered, such as one made on the phone.
+    for (const workspace of Object.keys(window.__libroWorkspaceAgents || {})) {
+      if (!projects.has(workspace)) projects.set(workspace, workspaceState(workspaceAgentIDs(workspace)));
+    }
     // Project rows keep their folder icon; their threads show agent activity.
     let moved = false;
     document.querySelectorAll('.ws-project-row:not([data-kind=project])').forEach(row => {

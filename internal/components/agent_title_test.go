@@ -281,10 +281,17 @@ func TestSessionReportResendsTitleState(t *testing.T) {
 	next("New")
 }
 
-// Titles reach the backend in order with no browser attached, however many arrive before it reads them.
+// Titles and status changes reach the backend with no browser attached; titles
+// arrive in order, however many come before the backend reads them.
 func TestAgentTitlesReachBackendWithoutBrowser(t *testing.T) {
 	tm := NewTerminalManager()
-	s := &TerminalSession{AppID: "agent", clients: make(map[*terminalClient]bool), queueTitle: tm.queueAgentTitle}
+	s := &TerminalSession{AppID: "agent", clients: make(map[*terminalClient]bool), queueTitle: tm.queueAgentTitle, statusChanged: tm.agentStatusChanged}
+	s.setAgentStatus("working")
+	select {
+	case <-tm.AgentStatusSignal():
+	default:
+		t.Fatal("status change did not reach the backend")
+	}
 	for i := range 300 {
 		s.setAgentTitle(fmt.Sprint("Task ", i), 2)
 	}

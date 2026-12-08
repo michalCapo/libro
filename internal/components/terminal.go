@@ -120,6 +120,7 @@ type TerminalManager struct {
 	titleMu      sync.Mutex
 	titles       []AgentTitle // waiting for TakeAgentTitles, in order
 	titleSignal  chan struct{}
+	statusSignal chan struct{}
 }
 
 // AgentTitle is a description an agent gave its terminal. An empty Title
@@ -165,6 +166,7 @@ type TerminalSession struct {
 	titleCleared       bool // replay the clear to clients that missed it
 	reportSession      func(string)
 	queueTitle         func(AgentTitle)
+	statusChanged      func()
 	agentWorked        bool
 	agentEnded         bool
 	codexReported      string // last Codex title state, before waiting for spawned agents
@@ -217,7 +219,20 @@ const (
 
 // NewTerminalManager creates a PTY terminal manager.
 func NewTerminalManager() *TerminalManager {
-	return &TerminalManager{sessions: make(map[string]*TerminalSession), logs: make(map[string]*terminalLog), titleSignal: make(chan struct{}, 1)}
+	return &TerminalManager{sessions: make(map[string]*TerminalSession), logs: make(map[string]*terminalLog), titleSignal: make(chan struct{}, 1), statusSignal: make(chan struct{}, 1)}
+}
+
+// AgentStatusSignal receives after an agent's status changed or its terminal
+// ended; AgentStatus has the new state. Changes in a row arrive as one signal.
+func (tm *TerminalManager) AgentStatusSignal() <-chan struct{} {
+	return tm.statusSignal
+}
+
+func (tm *TerminalManager) agentStatusChanged() {
+	select {
+	case tm.statusSignal <- struct{}{}:
+	default:
+	}
 }
 
 // AgentTitleSignal receives when TakeAgentTitles has titles, also from
@@ -341,6 +356,7 @@ func (tm *TerminalManager) startTerminal(generation uint64, appID, command, cwd 
 		ID:            appID,
 		AppID:         appID,
 		queueTitle:    tm.queueAgentTitle,
+		statusChanged: tm.agentStatusChanged,
 		Command:       command,
 		Cwd:           cwd,
 		Writable:      writable,
@@ -575,6 +591,7 @@ func (tm *TerminalManager) waitLoop(s *TerminalSession) {
 	s.broadcast(terminalWSMessage{Type: "exit", Code: code})
 	tm.removeSession(s.ID, s)
 	s.close(false)
+	tm.agentStatusChanged()
 	log.Printf("terminal process for app %s exited with code %d", s.ID, code)
 }
 
@@ -828,6 +845,9 @@ func (s *TerminalSession) acceptInput(c *terminalClient, data []byte) bool {
 func (s *TerminalSession) broadcast(msg terminalWSMessage) {
 	if msg.Type == "agent-title" && s.queueTitle != nil {
 		s.queueTitle(AgentTitle{AppID: s.AppID, Title: msg.Data, Fallback: msg.Fallback})
+	}
+	if msg.Type == "agent-status" && s.statusChanged != nil {
+		s.statusChanged()
 	}
 	s.mu.Lock()
 	clients := make([]*terminalClient, 0, len(s.clients))
