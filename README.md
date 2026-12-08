@@ -83,6 +83,27 @@ pressing the microphone shows how to add one. Audio is sent to OpenRouter.
 The dictation language is always detected automatically, including mixed Slovak
 and English speech. Allow microphone access when your system asks.
 
+### Phone access
+
+Libro has no login and accepts only requests addressed to `localhost` or
+`127.0.0.1`. A private [Vemari](https://vemari.one) share keeps both rules and
+makes Libro available on an Android phone:
+
+1. On the computer, share Libro's port:
+
+   ```sh
+   vemari share :8100 --name libro
+   ```
+
+2. In the Vemari Android app, paste the token or scan its QR code.
+3. Open the address shown in the app, such as `http://127.0.0.1:8100`, in the
+   phone's browser.
+
+Agents, terminals, and threads work in the phone's browser. The Browser
+panel needs the desktop app and does not work there. Anyone with the token can
+run commands on the computer, so keep it private. Do not use `--public`: a
+public address would expose Libro without a login, and Libro rejects it.
+
 ## Development instances
 
 Run `make dev` (or `go run . --dev`) while your installed Libro stays open.
