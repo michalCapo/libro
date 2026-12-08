@@ -3306,11 +3306,11 @@ func terminalFrameSetupJS() string {
 				rows = Number(rows) || 0;
 				if (!controller || !cols || !rows) return;
 				if (controller.lastCols === cols && controller.lastRows === rows) return;
+				// Only a size the server got counts as sent; a socket that opens later reports it.
+				if (!controller.ws || controller.ws.readyState !== WebSocket.OPEN) return;
 				controller.lastCols = cols;
 				controller.lastRows = rows;
-				if (controller.ws && controller.ws.readyState === WebSocket.OPEN) {
-					controller.ws.send(JSON.stringify({ type: 'resize', cols: cols, rows: rows }));
-				}
+				controller.ws.send(JSON.stringify({ type: 'resize', cols: cols, rows: rows }));
 			}
 
 			function writeTerminalBytes(term, bytes) {
@@ -3383,7 +3383,7 @@ func terminalFrameSetupJS() string {
 				if (!controller || !controller.fit || !isVisibleTerminal(el)) return;
 				var rect = terminalRect(el);
 				if (!rect) return;
-				if (!force && controller.lastFitWidth === rect.width && controller.lastFitHeight === rect.height) return;
+				if (!force && controller.lastCols && controller.lastFitWidth === rect.width && controller.lastFitHeight === rect.height) return;
 				controller.lastFitWidth = rect.width;
 				controller.lastFitHeight = rect.height;
 				try {
@@ -3445,7 +3445,7 @@ func terminalFrameSetupJS() string {
 					var term = new Term({
 						allowProposedApi: true,
 						fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-						fontSize: 15,
+						fontSize: Number(el.getAttribute('data-font-size')) || 15,
 						lineHeight: 1.12,
 						cursorBlink: cursorBlink,
 						theme: termTheme(initialDark),
@@ -3459,8 +3459,9 @@ func terminalFrameSetupJS() string {
 					term.open(el);
 					var webgl = null;
 					var Webgl = window.WebglAddon && window.WebglAddon.WebglAddon;
-					var useWebgl = true;
-					try { useWebgl = !window.localStorage || window.localStorage.getItem('libro.terminal.renderer') !== 'dom'; } catch (err) {}
+					// The phone page asks for the DOM renderer: WebGL stayed blank there.
+					var useWebgl = el.getAttribute('data-renderer') !== 'dom';
+					try { useWebgl = useWebgl && (!window.localStorage || window.localStorage.getItem('libro.terminal.renderer') !== 'dom'); } catch (err) {}
 					if (Webgl && useWebgl) {
 						try {
 							webgl = new Webgl();
@@ -3514,7 +3515,9 @@ func terminalFrameSetupJS() string {
 						ws.onopen = function() {
 							controller.attempts = 0;
 							setStatus(el, '');
-							scheduleFitTerminal(el, false, 0);
+							// A new socket is a new client on the server, which needs this page's size.
+							controller.lastCols = controller.lastRows = 0;
+							scheduleFitTerminal(el, true, 0);
 						};
 						ws.onmessage = function(ev) {
 							if (typeof ev.data !== 'string') {
@@ -3650,6 +3653,35 @@ func terminalFrameSetupJS() string {
 					if ((window.__libroSelectedApp || '') === appID && window.__libroFocusAppByID) window.__libroFocusAppByID(appID);
 				}
 				requestAnimationFrame(function() { settle(); requestAnimationFrame(settle); });
+			};
+
+			function terminalController(appID) {
+				var el = document.querySelector('[data-terminal-app="' + String(appID).replace(/"/g, '\\"') + '"]');
+				return el && terminals.get(el);
+			}
+
+			// Sends keys to a terminal, as typing in it would. Arrows follow the cursor key mode the program set.
+			window.__libroTerminalInput = function(appID, data) {
+				var controller = terminalController(appID);
+				if (!controller || !controller.ws || controller.ws.readyState !== WebSocket.OPEN) return false;
+				if (/^\x1b\[[ABCD]$/.test(data) && controller.term.modes && controller.term.modes.applicationCursorKeysMode) data = '\x1bO' + data.slice(2);
+				sendTerminalInput(controller, data);
+				return true;
+			};
+
+			// Pastes text as the terminal's own paste does, bracketed only when the program asked for it.
+			window.__libroTerminalPaste = function(appID, text) {
+				var controller = terminalController(appID);
+				if (!controller || !controller.ws || controller.ws.readyState !== WebSocket.OPEN) return false;
+				controller.term.paste(text);
+				return true;
+			};
+
+			window.__libroTerminalFontSize = function(appID, size) {
+				var controller = terminalController(appID);
+				if (!controller) return;
+				controller.term.options.fontSize = size;
+				scheduleFitTerminal(controller.term.element.parentElement, true, 0);
 			};
 
 			window.__libroRestartTerminal = function(appID) {

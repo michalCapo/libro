@@ -698,6 +698,7 @@ func Run(assets embed.FS, desktop bool) error {
 	app.Favicon = "/assets/logo.svg"
 	registerStyles(app)
 	registerWidgets(app)
+	registerPhone(app)
 
 	registerSettingsActions(app)
 	registerFilesActions(app)
@@ -1672,7 +1673,7 @@ func Run(assets embed.FS, desktop bool) error {
 		}()
 	}
 	log.Printf("Libro listening on http://localhost:%s", Port())
-	return http.Serve(listener, loopbackHostOnly(app.Handler()))
+	return http.Serve(listener, loopbackHostOnly(phoneRedirect(app.Handler())))
 }
 
 // ensureScheme adds http:// for local URLs and https:// for everything else.

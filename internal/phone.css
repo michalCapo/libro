@@ -1,0 +1,62 @@
+/* Phone page: one column on the whole screen, with the desktop app's surface and status colors. */
+:root{--ph-bg:#fff;--ph-chrome:#f0f0f3;--ph-raised:#fff;--ph-field:#ececf1;--ph-line:#e6e6eb;--ph-fg:#1b1b20;--ph-muted:#676773;--ph-accent:#2452df;--ph-on-accent:#fff;--ph-done:#15803d;--ph-terminal:#fff}
+html.dark{--ph-bg:#1b1b1f;--ph-chrome:#121214;--ph-raised:#27272d;--ph-field:#27272e;--ph-line:#2a2a30;--ph-fg:#ececf1;--ph-muted:#9a9aa6;--ph-accent:#8aa7ff;--ph-on-accent:#0f0f12;--ph-done:#4ade80;--ph-terminal:#000}
+html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;background:var(--ph-chrome)}
+.ph-root{position:fixed;inset:0 0 auto;height:100dvh;display:flex;flex-direction:column;background:var(--ph-chrome);color:var(--ph-fg);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
+.ph-root button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;touch-action:manipulation}
+.ph-root button:focus-visible,.ph-root textarea:focus-visible{outline:2px solid var(--ph-accent);outline-offset:-2px}
+.ph-root .material-icons-round{font-size:22px;line-height:1}
+.ph-root [hidden]{display:none!important}
+
+.ph-bar{display:flex;align-items:center;gap:4px;min-height:52px;padding:max(4px,env(safe-area-inset-top)) max(6px,env(safe-area-inset-right)) 4px max(6px,env(safe-area-inset-left));background:var(--ph-chrome);border-bottom:1px solid var(--ph-line)}
+.ph-icon{width:44px;height:44px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;color:var(--ph-muted)!important}
+.ph-icon:active{background:var(--ph-field)}
+.ph-heading{flex:1;min-width:0;padding:0 6px}
+.ph-heading h1{margin:0;font-size:17px;font-weight:600;line-height:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ph-heading p{margin:0;font-size:12px;line-height:16px;color:var(--ph-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ph-heading p:empty{display:none}
+.ph-root[data-view=list] :is(.ph-bar>.ph-icon,.ph-tabs,.ph-screen,.ph-note,.ph-keys,.ph-compose){display:none}
+.ph-root[data-view=list] .ph-heading{padding-left:12px}
+.ph-root[data-view=panel] .ph-list{display:none}
+
+/* Threads: one card each, the status as a colored dot and a word. */
+.ph-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px max(12px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+.ph-card{display:flex;align-items:center;gap:12px;min-height:64px;padding:12px 8px 12px 14px;border-radius:12px;background:var(--ph-raised)!important;text-align:left;box-shadow:0 1px 2px rgb(16 16 24 / 7%)}
+.ph-card:active{background:var(--ph-field)!important}
+.ph-dot{width:10px;height:10px;flex-shrink:0;border-radius:50%;background:var(--ph-line)}
+[data-status=working]>.ph-dot{background:var(--ph-accent)}
+[data-status=done]>.ph-dot{background:var(--ph-done)}
+.ph-card-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.ph-card-text strong{font-weight:550;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.ph-card-text small{font-size:12.5px;color:var(--ph-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ph-card-meta{display:flex;align-items:center;gap:2px;flex-shrink:0;color:var(--ph-muted)}
+.ph-status{font-size:12px;font-weight:600}
+[data-status=working] .ph-status{color:var(--ph-accent)}
+[data-status=done] .ph-status{color:var(--ph-done)}
+.ph-empty{margin:auto;max-width:30ch;text-align:center;color:var(--ph-muted)}
+.ph-empty h2{margin:0 0 6px;font-size:17px;font-weight:600;color:var(--ph-fg)}
+.ph-empty p{margin:0;font-size:14px}
+
+/* Panels of the open thread, when it has more than one. */
+.ph-tabs{display:flex;gap:6px;flex-shrink:0;overflow-x:auto;padding:6px max(8px,env(safe-area-inset-right)) 6px max(8px,env(safe-area-inset-left));scrollbar-width:none;border-bottom:1px solid var(--ph-line)}
+.ph-tab{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;max-width:60vw;height:36px;padding:0 12px 0 10px;border-radius:18px;background:var(--ph-raised)!important;color:var(--ph-muted)!important;font-size:13px!important}
+.ph-tab>span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ph-tab .material-icons-round{font-size:18px}
+.ph-tab[aria-current=true]{background:var(--ph-fg)!important;color:var(--ph-bg)!important}
+.ph-tab[data-status=working] .material-icons-round{color:var(--ph-accent)}
+.ph-tab[data-status=done] .material-icons-round{color:var(--ph-done)}
+
+.ph-screen{flex:1;min-height:0;position:relative;background:var(--ph-terminal)}
+.ph-terminal{position:absolute;inset:0;overflow:hidden}
+/* The screen shows the terminal's own surface at its edges, as on the desktop. */
+.ph-terminal .xterm,.ph-terminal .xterm-viewport{background:transparent!important}
+.ph-root[data-terminal=false] .ph-screen,.ph-root[data-terminal=true] .ph-note,.ph-root[data-terminal=false] :is(.ph-keys,.ph-compose){display:none}
+.ph-note{flex:1;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--ph-muted)}
+
+/* Keys a phone keyboard lacks, then the message field. */
+.ph-keys{display:flex;gap:6px;flex-shrink:0;overflow-x:auto;padding:6px max(8px,env(safe-area-inset-right)) 0 max(8px,env(safe-area-inset-left));scrollbar-width:none}
+.ph-key{flex-shrink:0;min-width:44px;height:38px;padding:0 10px;border-radius:9px;background:var(--ph-raised)!important;font:500 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace!important;box-shadow:0 1px 2px rgb(16 16 24 / 7%)}
+.ph-key:active{background:var(--ph-field)!important}
+.ph-compose{display:flex;align-items:flex-end;gap:8px;flex-shrink:0;margin:0;padding:8px max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
+.ph-compose textarea{flex:1;min-width:0;min-height:44px;max-height:132px;box-sizing:border-box;padding:11px 14px;border:0;border-radius:22px;background:var(--ph-raised);color:var(--ph-fg);font-size:16px;line-height:22px;font-family:inherit;resize:none;caret-color:var(--ph-accent)}
+.ph-send{width:44px;height:44px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--ph-accent)!important;color:var(--ph-on-accent)!important}

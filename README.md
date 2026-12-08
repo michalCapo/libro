@@ -99,8 +99,16 @@ makes Libro available on an Android phone:
 3. Open the address shown in the app, such as `http://127.0.0.1:8100`, in the
    phone's browser.
 
-Agents, terminals, and threads work in the phone's browser. The Browser
-panel needs the desktop app and does not work there. Anyone with the token can
+A phone opens Libro's phone page (`/m`). It lists the threads that have open
+panels, with the agent status: working, or your turn. A thread opens its agent
+on the whole screen; the tabs above it switch to the thread's other terminals.
+Below the terminal are the keys a phone keyboard lacks (Esc, Tab, Shift+Tab,
+arrows, Enter, Ctrl+C, 1–3) and a message field that sends its text with Enter.
+The text size buttons in the top bar change the terminal text on the phone only.
+
+The phone page does not change what the desktop window shows. A terminal takes
+the size of the device that typed in it last, and returns to the desktop size
+when the phone leaves it. Browser and other panels need the desktop app. Anyone with the token can
 run commands on the computer, so keep it private. Do not use `--public`: a
 public address would expose Libro without a login, and Libro rejects it.
 

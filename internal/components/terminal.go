@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -140,6 +141,8 @@ type TerminalSession struct {
 	connected          bool
 	cols               uint16
 	rows               uint16
+	sizeOwner          *terminalClient // the client whose size the PTY has
+	sizeUses           uint64          // counts size claims, to find the client used last
 	activity           *agentActivity
 	agentStatus        string
 	agentSessionID     string
@@ -159,9 +162,17 @@ type TerminalSession struct {
 	managed            *managedTerminal
 }
 
+// terminalWriteTimeout drops a page that stops reading, such as a phone whose
+// connection hangs, so it does not hold up output to the other pages.
+const terminalWriteTimeout = 10 * time.Second
+
 type terminalClient struct {
 	conn *websocket.Conn
 	mu   sync.Mutex
+	// cols, rows and used (the session's sizeUses when it last set the size)
+	// are guarded by the session's mu.
+	cols, rows uint16
+	used       uint64
 }
 
 type terminalWSMessage struct {
@@ -608,6 +619,20 @@ func (tm *TerminalManager) IsRunning(id string) bool {
 	return s != nil && !s.isClosed()
 }
 
+// AgentStatus is the last agent state of a running terminal: idle, working or done.
+func (tm *TerminalManager) AgentStatus(id string) string {
+	s := tm.session(id)
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ""
+	}
+	return s.agentStatus
+}
+
 func (tm *TerminalManager) session(id string) *TerminalSession {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
@@ -667,7 +692,6 @@ func (s *TerminalSession) addClient(c *terminalClient) {
 	s.pendingOutput = nil
 	s.connected = true
 	s.clients[c] = true
-	cols, rows := s.cols, s.rows
 	status := s.agentStatus
 	if s.processStatus != "" {
 		_ = c.send(terminalWSMessage{Type: "process-status", Data: s.processStatus})
@@ -681,15 +705,79 @@ func (s *TerminalSession) addClient(c *terminalClient) {
 	// Always sent, so a reconnected or replaced panel drops an older list.
 	_ = c.send(terminalWSMessage{Type: "agent-prompts", Prompts: s.agentPrompts})
 	s.mu.Unlock()
-	if cols > 0 && rows > 0 && s.ptyFile != nil {
-		_ = pty.Setsize(s.ptyFile, &pty.Winsize{Cols: cols, Rows: rows})
-	}
 }
 
 func (s *TerminalSession) removeClient(c *terminalClient) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	delete(s.clients, c)
-	s.mu.Unlock()
+	if s.sizeOwner != c {
+		return
+	}
+	// The terminal returns to the size of the page used last that still shows it.
+	s.sizeOwner = nil
+	var next *terminalClient
+	for other := range s.clients {
+		if other.cols > 0 && other.rows > 0 && (next == nil || other.used > next.used) {
+			next = other
+		}
+	}
+	if next != nil {
+		s.claimSizeLocked(next)
+	}
+}
+
+// useClientSize gives the PTY the size of client c, after recording cols and rows
+// as c's own size when they are set. A desktop window and a phone can show one
+// terminal; the one that last typed or resized sets the size.
+func (s *TerminalSession) useClientSize(c *terminalClient, cols, rows uint16) {
+	if c == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cols > 0 && rows > 0 {
+		c.cols, c.rows = cols, rows
+	}
+	if s.sizeOwner != c || cols > 0 {
+		s.claimSizeLocked(c)
+	}
+}
+
+// claimSizeLocked makes connected client c the size owner and resizes the PTY,
+// under s.mu so that concurrent claims resize it in the order they were made.
+func (s *TerminalSession) claimSizeLocked(c *terminalClient) {
+	if s.closed || s.ptyFile == nil || !s.clients[c] || c.cols == 0 || c.rows == 0 {
+		return
+	}
+	s.sizeOwner = c
+	s.sizeUses++
+	c.used = s.sizeUses
+	if s.cols == c.cols && s.rows == c.rows {
+		return
+	}
+	s.cols, s.rows = c.cols, c.rows
+	_ = pty.Setsize(s.ptyFile, &pty.Winsize{Cols: c.cols, Rows: c.rows})
+}
+
+// terminalReport matches replies a terminal emulator sends on its own: device
+// attributes, cursor position, mode and color reports. Every page that shows a
+// terminal answers, so only the size owner's answer reaches the process.
+var terminalReport = regexp.MustCompile(`^(?:\x1b\[[?>]?[0-9;]*[cRnt]|\x1b\[\?[0-9;]*\$y|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$`)
+
+// acceptInput reports whether input from client c goes to the process. Typing
+// gives the PTY c's size.
+func (s *TerminalSession) acceptInput(c *terminalClient, data []byte) bool {
+	if c == nil {
+		return true
+	}
+	if terminalReport.Match(data) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.sizeOwner == nil || s.sizeOwner == c
+	}
+	s.useClientSize(c, 0, 0)
+	return true
 }
 
 func (s *TerminalSession) broadcast(msg terminalWSMessage) {
@@ -745,17 +833,22 @@ func (c *terminalClient) send(msg terminalWSMessage) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(terminalWriteTimeout))
 	return websocket.Message.Send(c.conn, string(b))
 }
 
 func (c *terminalClient) sendBinary(data []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(terminalWriteTimeout))
 	return websocket.Message.Send(c.conn, data)
 }
 
-func (s *TerminalSession) handleInputBytes(data []byte) {
+func (s *TerminalSession) handleInputBytes(c *terminalClient, data []byte) {
 	if len(data) == 0 {
+		return
+	}
+	if !s.acceptInput(c, data) {
 		return
 	}
 	s.mu.Lock()
@@ -785,7 +878,7 @@ func claudeEffortKeys(data []byte) []byte {
 	return data
 }
 
-func (s *TerminalSession) handleMessage(msg terminalWSMessage) {
+func (s *TerminalSession) handleMessage(c *terminalClient, msg terminalWSMessage) {
 	s.mu.Lock()
 	closed := s.closed
 	writable := s.Writable
@@ -796,19 +889,12 @@ func (s *TerminalSession) handleMessage(msg terminalWSMessage) {
 	}
 	switch msg.Type {
 	case "input":
-		if writable && msg.Data != "" {
+		if writable && msg.Data != "" && s.acceptInput(c, []byte(msg.Data)) {
 			_, _ = ptyFile.Write([]byte(msg.Data))
 		}
 	case "resize":
 		if msg.Cols > 0 && msg.Rows > 0 {
-			s.mu.Lock()
-			if s.cols == msg.Cols && s.rows == msg.Rows {
-				s.mu.Unlock()
-				return
-			}
-			s.cols, s.rows = msg.Cols, msg.Rows
-			s.mu.Unlock()
-			_ = pty.Setsize(ptyFile, &pty.Winsize{Cols: msg.Cols, Rows: msg.Rows})
+			s.useClientSize(c, msg.Cols, msg.Rows)
 		}
 	case "ping":
 		// Client keepalive; no response required.
@@ -863,7 +949,7 @@ func serveTerminalWS(w http.ResponseWriter, req *http.Request, s *TerminalSessio
 				return
 			}
 			if len(raw) > 0 && raw[0] == terminalBinaryDataFrame {
-				s.handleInputBytes(raw[1:])
+				s.handleInputBytes(client, raw[1:])
 				continue
 			}
 			var msg terminalWSMessage
@@ -871,7 +957,7 @@ func serveTerminalWS(w http.ResponseWriter, req *http.Request, s *TerminalSessio
 				_ = client.send(terminalWSMessage{Type: "error", Message: "invalid terminal message"})
 				continue
 			}
-			s.handleMessage(msg)
+			s.handleMessage(client, msg)
 		}
 	}}.ServeHTTP(w, req)
 }
