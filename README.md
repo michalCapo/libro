@@ -106,7 +106,10 @@ menu beside the thread's title switches to the thread's other terminals and
 changes the terminal text size on the phone only. A tap on the terminal
 opens the phone keyboard for typing into it, and a drag scrolls it. Below the
 terminal are the keys a phone keyboard lacks (Esc, Tab, Shift+Tab, arrows,
-Enter, Ctrl+C, 1–3).
+Enter, Ctrl+C, 1–3). The picture key before them sends photos or screenshots
+from the phone, up to eight at once: Libro saves them as PNG files on the
+computer and pastes their paths into the terminal without Enter, so an agent
+such as Claude Code attaches them as images.
 
 **New thread** below the list asks for the project, as on the desktop: a
 general thread without a folder, an own worktree of a Git project, or the

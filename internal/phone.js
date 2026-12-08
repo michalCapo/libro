@@ -72,7 +72,18 @@
     key.dataset.key = data;
     keyRow.append(key);
   });
-  root.append(bar, list, screen, note, keyRow, menuLayer);
+  // A phone cannot paste a picture into a terminal: this key sends pictures from the phone
+  // and pastes their paths, which agents such as Claude Code attach as images.
+  const attach = button('ph-key ph-attach', 'Attach image', icon('add_photo_alternate'));
+  const picture = node('input');
+  picture.type = 'file';
+  picture.accept = 'image/*';
+  picture.multiple = true;
+  picture.hidden = true;
+  keyRow.prepend(attach);
+  const toast = node('div', 'ph-toast');
+  toast.setAttribute('role', 'status');
+  root.append(bar, list, screen, note, keyRow, toast, picture, menuLayer);
 
   // New thread: the desktop's project picker, on the whole screen.
   const picker = node('div', 'ph-picker');
@@ -337,8 +348,77 @@
   keyRow.addEventListener('pointerdown', event => { if (event.target.closest('.ph-key')) event.preventDefault(); });
   keyRow.addEventListener('click', event => {
     const key = event.target.closest('.ph-key');
-    if (key) sendKeys(key.dataset.key);
+    if (key && key.dataset.key) sendKeys(key.dataset.key);
   });
+
+  let toastTimer = 0;
+  function flash(text, stay) {
+    clearTimeout(toastTimer);
+    toast.textContent = text;
+    if (text && !stay) toastTimer = setTimeout(() => { toast.textContent = ''; }, 4000);
+  }
+  // Phones give full-size JPEG or HEIC photos; the browser decodes them, and agents get a PNG
+  // no larger than they read well. A picture the browser cannot decode is null.
+  async function pngOf(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const scale = Math.min(1, 2000 / Math.max(image.naturalWidth, image.naturalHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      return await new Promise(done => canvas.toBlob(done, 'image/png'));
+    } catch (_) {
+      return null;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+  // The pictures belong to the panel the picker opened on: a panel changed or closed
+  // meanwhile gets nothing, and another panel never gets them.
+  let target = null; // {id, terminal}
+  const stillOpen = () => !!open && !!target && open.panel.id === target.id && open.panel.terminal === target.terminal;
+  async function attachImages(files) {
+    if (!files.length) return;
+    if (!stillOpen()) { flash('Image not sent: the panel changed.'); return; }
+    if (files.length > 8) { flash('Choose up to 8 images.'); return; }
+    const panel = target.id;
+    attach.disabled = true;
+    flash(files.length === 1 ? 'Sending the image…' : 'Sending ' + files.length + ' images…', true);
+    try {
+      const pictures = (await Promise.all(files.map(pngOf))).filter(Boolean);
+      if (!pictures.length) throw new Error(files.length === 1 ? 'the phone cannot read this picture' : 'the phone cannot read these pictures');
+      const form = new FormData();
+      pictures.forEach(png => form.append('images', png, 'image.png'));
+      const response = await fetch('/attachments?' + new URLSearchParams({sid, id: panel}), {method: 'POST', body: form});
+      if (!response.ok) throw new Error((await response.text()).trim());
+      const paths = (await response.json()).paths || [];
+      // The file picker hides the page, and a long stay reconnects the same terminal; wait for it.
+      let sent = false;
+      for (let tries = 0; !sent && tries < 40 && stillOpen(); tries++) {
+        sent = window.__libroTerminalPastePaths(panel, paths);
+        if (!sent) await new Promise(done => setTimeout(done, 250));
+      }
+      if (!sent) throw new Error(stillOpen() ? 'the terminal is not connected' : 'the panel changed');
+      const skipped = files.length - pictures.length;
+      flash(skipped ? skipped + (skipped === 1 ? ' picture' : ' pictures') + ' could not be read.' : '');
+    } catch (err) {
+      flash('Image not sent: ' + (err.message || 'try again') + '.');
+    } finally {
+      attach.disabled = false;
+      picture.value = '';
+      target = null;
+    }
+  }
+  attach.onclick = () => {
+    if (!open || !open.panel.terminal) return;
+    target = {id: open.panel.id, terminal: open.panel.terminal};
+    picture.click();
+  };
+  picture.addEventListener('change', () => attachImages([...picture.files]));
 
   // xterm scrolls neither by touch nor by wheel on a phone, so a drag or the wheel moves the terminal here.
   // A tap, which may move the finger a little, still reaches the terminal and opens the phone keyboard for typing into it.

@@ -28,10 +28,11 @@ func saveBackendAttachments(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	backendActionMu.Lock()
-	panel, _, _, found := sm.workspaceApp(inputSID(req.URL.Query().Get("sid")), req.URL.Query().Get("id"))
+	_, _, _, found := sm.workspaceApp(inputSID(req.URL.Query().Get("sid")), req.URL.Query().Get("id"))
 	backendActionMu.Unlock()
-	if !found || panel.Type != AppTypeURL {
-		http.Error(w, "select a browser panel", http.StatusForbidden)
+	// A browser panel sends page pictures; a phone's terminal sends pictures it cannot paste.
+	if !found {
+		http.Error(w, "select a panel", http.StatusForbidden)
 		return
 	}
 	req.Body = http.MaxBytesReader(w, req.Body, 128<<20)

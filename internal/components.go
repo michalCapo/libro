@@ -3689,6 +3689,15 @@ func terminalFrameSetupJS() string {
 				return true;
 			};
 
+			// Pastes local file paths as a dropped file does, for pages that cannot drop files, such as the phone's.
+			window.__libroTerminalPastePaths = function(appID, paths) {
+				var controller = terminalController(appID);
+				if (!controller || !controller.ws || controller.ws.readyState !== WebSocket.OPEN) return false;
+				// Control characters could end the bracketed paste early.
+				paths.filter(function(path) { return path && !/[\x00-\x1f\x7f]/.test(path); }).forEach(function(path) { controller.term.paste(dropPathText(path) + ' '); });
+				return true;
+			};
+
 			// Scrolls as the wheel does at point x, y, for pages where xterm does not scroll by touch or wheel itself:
 			// the scrollback, or wheel input for a program that reads the mouse or uses the alternate screen.
 			// deltaMode is a WheelEvent's: pixels, lines or pages. A remainder below one line carries over only

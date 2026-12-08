@@ -36,7 +36,7 @@ func TestBackendAttachmentStorage(t *testing.T) {
 	if err := os.Chtimes(expired, old, old); err != nil {
 		t.Fatal(err)
 	}
-	sm.Get("test").Apps = []Application{{ID: "browser", Type: AppTypeURL}}
+	sm.Get("test").Apps = []Application{{ID: "browser", Type: AppTypeURL}, {ID: "agent", Type: AppTypeTerminal}}
 	png, err := os.ReadFile("../winres/icon16.png")
 	if err != nil {
 		t.Fatal(err)
@@ -97,6 +97,10 @@ func TestBackendAttachmentStorage(t *testing.T) {
 			t.Fatal("attachment directory was not private")
 		}
 	}
+	// The phone sends pictures for a terminal, which cannot take a pasted picture there.
+	if response := upload("agent", "http://libro.test", png); response.Code != http.StatusOK {
+		t.Fatalf("terminal upload status: %d", response.Code)
+	}
 	for _, test := range []struct {
 		id, origin string
 		images     [][]byte
@@ -113,7 +117,7 @@ func TestBackendAttachmentStorage(t *testing.T) {
 		}
 	}
 	batches, err := os.ReadDir(dir)
-	if err != nil || len(batches) != 1 {
+	if err != nil || len(batches) != 2 {
 		t.Fatal("failed upload left partial files")
 	}
 	t.Setenv("XDG_CACHE_HOME", os.Getenv("XDG_DATA_HOME"))

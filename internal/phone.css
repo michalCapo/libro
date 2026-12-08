@@ -72,6 +72,10 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-keys{display:flex;gap:6px;flex-shrink:0;overflow-x:auto;padding:6px max(8px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));scrollbar-width:none}
 .ph-key{flex-shrink:0;min-width:44px;height:38px;padding:0 10px;border-radius:9px;background:var(--ph-raised)!important;font:500 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace!important;box-shadow:0 1px 2px rgb(16 16 24 / 7%)}
 .ph-key:active{background:var(--ph-field)!important}
+.ph-attach{display:inline-flex;align-items:center;justify-content:center;color:var(--ph-muted)!important}
+.ph-attach:disabled{opacity:.5}
+.ph-toast{position:absolute;left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));bottom:calc(58px + env(safe-area-inset-bottom));padding:8px 12px;border-radius:10px;background:var(--ph-raised);color:var(--ph-fg);font-size:13px;box-shadow:0 2px 8px rgb(16 16 24 / 18%);pointer-events:none}
+.ph-toast:empty,.ph-root[data-view=list] .ph-toast{display:none}
 
 /* New thread: a dashed card below the threads, then the desktop's project picker on the whole screen. */
 .ph-new{display:flex;align-items:center;justify-content:center;gap:8px;flex-shrink:0;min-height:52px;border:1.5px dashed var(--ph-line)!important;border-radius:12px;color:var(--ph-muted)!important;font-weight:500!important}
