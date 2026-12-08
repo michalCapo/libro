@@ -1,6 +1,7 @@
 package components
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/creack/pty"
@@ -177,6 +179,8 @@ type TerminalSession struct {
 	agentMu            sync.Mutex
 	processStatus      string
 	managed            *managedTerminal
+	altScreen          bool   // a full-screen program shows; guarded by mu
+	screenTail         []byte // end of the last read, for split sequences; readLoop only
 }
 
 // terminalWriteTimeout drops a page that stops reading, such as a phone whose
@@ -184,12 +188,95 @@ type TerminalSession struct {
 const terminalWriteTimeout = 10 * time.Second
 
 type terminalClient struct {
-	conn *websocket.Conn
-	mu   sync.Mutex
+	conn   *websocket.Conn
+	frames chan any // text (string) and binary ([]byte) messages, in order
+	done   chan struct{}
+	mu     sync.Mutex
+	closed bool        // frames is closed; guarded by mu
+	abort  atomic.Bool // the page fell behind; queued messages are dropped
 	// cols, rows and used (the session's sizeUses when it last set the size)
 	// are guarded by the session's mu.
 	cols, rows uint16
 	used       uint64
+}
+
+// terminalClientQueue bounds the messages waiting for one page. A page that
+// falls this far behind is dropped and reconnects, so it never holds up the
+// terminal's process or the other pages.
+const terminalClientQueue = 256
+
+// terminalRedrawDelay separates the two size changes that make a full-screen
+// program draw again.
+const terminalRedrawDelay = 50 * time.Millisecond
+
+func newTerminalClient(conn *websocket.Conn) *terminalClient {
+	c := &terminalClient{conn: conn, frames: make(chan any, terminalClientQueue), done: make(chan struct{})}
+	go c.writeLoop()
+	return c
+}
+
+func (c *terminalClient) writeLoop() {
+	defer close(c.done)
+	for frame := range c.frames {
+		if c.abort.Load() {
+			break
+		}
+		_ = c.conn.SetWriteDeadline(time.Now().Add(terminalWriteTimeout))
+		if err := websocket.Message.Send(c.conn, frame); err != nil {
+			break
+		}
+	}
+	_ = c.conn.Close()
+	for range c.frames {
+	}
+}
+
+var errTerminalClientGone = errors.New("terminal page is gone or fell behind")
+
+// queue never waits for the page.
+func (c *terminalClient) queue(frame any) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errTerminalClientGone
+	}
+	select {
+	case c.frames <- frame:
+		return nil
+	default:
+		// Closing the socket would wait for a write in progress; an expired
+		// deadline ends that write, and the writer closes the socket.
+		c.abort.Store(true)
+		c.closed = true
+		close(c.frames)
+		_ = c.conn.SetWriteDeadline(time.Now())
+		return errTerminalClientGone
+	}
+}
+
+// finish lets the writer send what is queued, such as the exit message, and
+// close the socket; a page that does not take it in time is cut off.
+func (c *terminalClient) finish() {
+	c.mu.Lock()
+	if !c.closed {
+		c.closed = true
+		close(c.frames)
+	}
+	c.mu.Unlock()
+	go func() {
+		select {
+		case <-c.done:
+		case <-time.After(terminalWriteTimeout):
+			c.abort.Store(true)
+			_ = c.conn.SetWriteDeadline(time.Now())
+		}
+	}()
+}
+
+// stop ends the writer once the page has left.
+func (c *terminalClient) stop() {
+	c.finish()
+	<-c.done
 }
 
 type terminalWSMessage struct {
@@ -485,6 +572,7 @@ func (tm *TerminalManager) readLoop(s *TerminalSession) {
 	for {
 		n, err := s.ptyFile.Read(buf)
 		if n > 0 {
+			s.trackScreen(buf[:n])
 			s.activity.output(buf[:n], s.setAgentStatus)
 			chunk := make([]byte, n)
 			copy(chunk, buf[:n])
@@ -504,6 +592,33 @@ func (tm *TerminalManager) readLoop(s *TerminalSession) {
 			return
 		}
 	}
+}
+
+var (
+	altScreenEnter = [][]byte{[]byte("\x1b[?1049h"), []byte("\x1b[?1047h"), []byte("\x1b[?47h")}
+	altScreenLeave = [][]byte{[]byte("\x1b[?1049l"), []byte("\x1b[?1047l"), []byte("\x1b[?47l")}
+)
+
+// trackScreen notes whether a full-screen program (vim, top) shows: such a
+// program draws its screen once, so a newly opened page needs a redraw.
+func (s *TerminalSession) trackScreen(data []byte) {
+	text := data
+	if len(s.screenTail) > 0 {
+		text = append(s.screenTail, data...)
+	}
+	last := func(sequences [][]byte) int {
+		at := -1
+		for _, sequence := range sequences {
+			at = max(at, bytes.LastIndex(text, sequence))
+		}
+		return at
+	}
+	if enter, leave := last(altScreenEnter), last(altScreenLeave); enter >= 0 || leave >= 0 {
+		s.mu.Lock()
+		s.altScreen = enter > leave
+		s.mu.Unlock()
+	}
+	s.screenTail = append(s.screenTail[:0], text[max(0, len(text)-7):]...)
 }
 
 func (s *TerminalSession) outputLoop(chunks <-chan []byte) {
@@ -744,7 +859,7 @@ func (s *TerminalSession) close(killProcess bool) {
 	s.mu.Unlock()
 
 	for _, c := range clients {
-		_ = c.conn.Close()
+		c.finish()
 	}
 	if killProcess && cmd != nil && cmd.Process != nil {
 		killTerminalProcess(cmd.Process)
@@ -766,6 +881,10 @@ func (s *TerminalSession) addClient(c *terminalClient) {
 		s.log.mu.Lock()
 		output = append([]byte(nil), s.log.data...)
 		s.log.mu.Unlock()
+	}
+	// Kept output may have lost the start of a full-screen program.
+	if s.altScreen {
+		output = append([]byte("\x1b[?1049h"), output...)
 	}
 	if len(output) > 0 {
 		payload := append([]byte{terminalBinaryDataFrame}, output...)
@@ -836,10 +955,25 @@ func (s *TerminalSession) claimSizeLocked(c *terminalClient) {
 	if s.closed || s.ptyFile == nil || !s.clients[c] || c.cols == 0 || c.rows == 0 {
 		return
 	}
+	first := c.used == 0
 	s.sizeOwner = c
 	s.sizeUses++
 	c.used = s.sizeUses
 	if s.cols == c.cols && s.rows == c.rows {
+		// A newly opened page shows a full-screen program only once it draws
+		// again; a size change makes it do that.
+		if first && s.altScreen && c.rows > 1 {
+			// Two quick changes could reach the program as one, with no change.
+			cols, rows, ptyFile := c.cols, c.rows, s.ptyFile
+			_ = pty.Setsize(ptyFile, &pty.Winsize{Cols: cols, Rows: rows - 1})
+			time.AfterFunc(terminalRedrawDelay, func() {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				if !s.closed && s.cols == cols && s.rows == rows {
+					_ = pty.Setsize(ptyFile, &pty.Winsize{Cols: cols, Rows: rows})
+				}
+			})
+		}
 		return
 	}
 	s.cols, s.rows = c.cols, c.rows
@@ -882,7 +1016,6 @@ func (s *TerminalSession) broadcast(msg terminalWSMessage) {
 	for _, c := range clients {
 		if err := c.send(msg); err != nil {
 			s.removeClient(c)
-			_ = c.conn.Close()
 		}
 	}
 }
@@ -913,7 +1046,6 @@ func (s *TerminalSession) broadcastOutput(data []byte) {
 	for _, c := range clients {
 		if err := c.sendBinary(payload); err != nil {
 			s.removeClient(c)
-			_ = c.conn.Close()
 		}
 	}
 }
@@ -923,17 +1055,12 @@ func (c *terminalClient) send(msg terminalWSMessage) error {
 	if err != nil {
 		return err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(terminalWriteTimeout))
-	return websocket.Message.Send(c.conn, string(b))
+	return c.queue(string(b))
 }
 
+// sendBinary shares data with other pages; it must not change afterwards.
 func (c *terminalClient) sendBinary(data []byte) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(terminalWriteTimeout))
-	return websocket.Message.Send(c.conn, data)
+	return c.queue(data)
 }
 
 func (s *TerminalSession) handleInputBytes(c *terminalClient, data []byte) {
@@ -1040,8 +1167,9 @@ func sameOriginHandshake(config *websocket.Config, req *http.Request) error {
 
 func serveTerminalWS(w http.ResponseWriter, req *http.Request, s *TerminalSession) {
 	websocket.Server{Handshake: sameOriginHandshake, Handler: func(conn *websocket.Conn) {
-		client := &terminalClient{conn: conn}
+		client := newTerminalClient(conn)
 		s.addClient(client)
+		defer client.stop()
 		defer s.removeClient(client)
 		_ = client.send(terminalWSMessage{Type: "ready"})
 		for {

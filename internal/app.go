@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"libro/internal/components"
+	"libro/internal/version"
 	"log"
 	"net"
 	"net/http"
@@ -670,6 +671,11 @@ func loopbackHostOnly(next http.Handler) http.Handler {
 func RunServer(assets embed.FS, args []string) error {
 	if len(args) == 1 && args[0] == "--check" {
 		fmt.Printf("libro-server %d\n", holderProtocol)
+		return nil
+	}
+	// Separate from --check, whose exact output holders of earlier builds compare.
+	if len(args) == 1 && args[0] == "--holder-code" {
+		fmt.Println(version.Holder)
 		return nil
 	}
 	holderURL, token := os.Getenv("LIBRO_HOLDER_URL"), os.Getenv("LIBRO_HOLDER_TOKEN")
@@ -1715,6 +1721,7 @@ func holderCommandHandler(token string) http.Handler {
 		case err == nil && action == "detach":
 			// Running actions finish and no new one starts; the locks are never released.
 			backendActionMu.Lock()
+			repoActionsMu.Lock()
 			stopBackend()
 			// Events not yet delivered stay with the holder for the next server.
 			if terminals, ok := tm.(*holderTerminals); ok {

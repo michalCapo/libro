@@ -177,7 +177,8 @@ func TestAgentTitleReplayedOnReconnect(t *testing.T) {
 	s := &TerminalSession{clients: make(map[*terminalClient]bool), connected: true}
 	s.setAgentStatus("title:Fix sidebar descriptions")
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
-		client := &terminalClient{conn: conn}
+		client := newTerminalClient(conn)
+		defer client.stop()
 		s.addClient(client)
 		s.removeClient(client)
 	}))
@@ -225,7 +226,8 @@ func TestSessionReportResendsTitleState(t *testing.T) {
 	session := &TerminalSession{activity: &agentActivity{kind: "codex"}, clients: make(map[*terminalClient]bool)}
 	ready := make(chan struct{})
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
-		client := &terminalClient{conn: conn}
+		client := newTerminalClient(conn)
+		defer client.stop()
 		session.mu.Lock()
 		session.clients[client] = true
 		session.mu.Unlock()

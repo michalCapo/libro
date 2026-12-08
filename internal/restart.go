@@ -26,7 +26,7 @@ func reloadTool() map[string]any {
 
 // reloadCommand waits for the new server, which restores the workspace first.
 func reloadCommand() (json.RawMessage, error) {
-	return agentControlRequest(json.RawMessage(`{"action":"reload"}`), 3*time.Minute)
+	return agentControlRequest(json.RawMessage(`{"action":"reload"}`), 6*time.Minute)
 }
 
 // RunReloadCLI replaces the running Libro server with the installed build.

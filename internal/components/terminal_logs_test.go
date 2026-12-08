@@ -41,7 +41,8 @@ func terminalReplayFixture(t *testing.T, enabled bool) (*TerminalSession, *httpt
 	tm.logs[session.ID] = session.log
 	tm.SetReplayOutput(enabled)
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
-		client := &terminalClient{conn: conn}
+		client := newTerminalClient(conn)
+		defer client.stop()
 		session.addClient(client)
 		defer session.removeClient(client)
 		_ = client.send(terminalWSMessage{Type: "ready"})
@@ -113,7 +114,8 @@ func TestDesktopTerminalKeepsStartupOnlyDelivery(t *testing.T) {
 func TestTerminalReplayDoesNotDuplicateConcurrentOutput(t *testing.T) {
 	session := &TerminalSession{log: &terminalLog{}, replayOutput: true, clients: make(map[*terminalClient]bool)}
 	server := httptest.NewServer(websocket.Handler(func(conn *websocket.Conn) {
-		client := &terminalClient{conn: conn}
+		client := newTerminalClient(conn)
+		defer client.stop()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)

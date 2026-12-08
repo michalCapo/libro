@@ -9,11 +9,15 @@ Stav: implementované. Rozdiely oproti návrhu:
 - Stránky sa po výmene obnovia samy: g-sui pri novom `InstanceID` servera stránku znova načíta.
 - Kópie servera (`<data>/servers/libro-<hash>`) robí držiak, nie `make install`; ponechá aktuálnu
   a predchádzajúcu.
-- Kompatibilitu overuje iba `holderProtocol` (`libro serve --check`). Zmenu kódu držiaka alebo
-  nespätne kompatibilnú migráciu treba označiť zvýšením `holderProtocol`.
-- Neimplementované: výhradný zámok inštancie (rovnaká inštancia na dvoch portoch, ako doteraz),
-  prekreslenie TUI bez zmeny rozmerov, neblokujúce posielanie výstupu pomalým klientom, čakanie
-  na Git operácie mimo `backendActionMu` pri výmene.
+- Kompatibilitu overuje `holderProtocol` (`libro serve --check`); nespätne kompatibilnú zmenu RPC
+  alebo migráciu treba označiť jeho zvýšením. `make` navyše vloží odtlačok kódu držiaka
+  (`version.Holder`); keď sa líši, reload prebehne a `make install` vyzve na `libro restart`.
+- Výmena počká (najviac 2 minúty) na rozbehnuté HTTP požiadavky, napr. push alebo pull
+  v Repozitároch; akcie stránky čakajú cez `backendActionMu`.
+- Každá stránka terminálu má vlastnú frontu správ; pomalá stránka sa odpojí a znova pripojí,
+  nezdrží proces ani ostatné stránky. Nová stránka prinúti celoobrazovkový program prekresliť sa.
+- Bez výhradného zámku inštancie: vývojové inštancie vlákien (`--dev --port N`) zámerne zdieľajú
+  jednu inštanciu; kópie servera má preto každý port vo vlastnom priečinku.
 
 ## Overview
 

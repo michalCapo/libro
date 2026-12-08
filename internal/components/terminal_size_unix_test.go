@@ -3,7 +3,9 @@
 package components
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/creack/pty"
 )
@@ -39,4 +41,52 @@ func TestTerminalSizeFollowsLastUsedClient(t *testing.T) {
 	}
 	s.removeClient(phone)
 	expect("phone leaves", 120, 40)
+}
+
+// A page that opens a terminal running a full-screen program makes it draw
+// again, even when the page has the terminal's size already.
+func TestNewPageRedrawsFullScreenProgram(t *testing.T) {
+	tm := NewTerminalManager()
+	t.Cleanup(tm.StopAll)
+	s, err := tm.StartWithEnvironment("screen", `sh -c "printf '\033[?1049h'; trap 'printf redraw' WINCH; while :; do sleep 0.1; done"`, t.TempDir(), true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor := func(step string, done func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for !done() {
+			if time.Now().After(deadline) {
+				output, _ := tm.Logs("screen")
+				t.Fatalf("%s; output %q", step, output)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	waitFor("program did not enter the full screen", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.altScreen
+	})
+	redraws := func(want int) {
+		t.Helper()
+		waitFor("program did not draw again", func() bool {
+			output, _ := tm.Logs("screen")
+			return strings.Count(output, "redraw") >= want
+		})
+	}
+	open := func() {
+		// Messages to the page wait in its queue; nothing reads them.
+		page := &terminalClient{frames: make(chan any, 1<<16)}
+		s.mu.Lock()
+		s.clients[page] = true
+		s.mu.Unlock()
+		t.Cleanup(func() { s.removeClient(page) })
+		s.useClientSize(page, 100, 30)
+	}
+	open()
+	redraws(1)
+	// The second page has the size the terminal has already.
+	open()
+	redraws(2)
 }

@@ -81,6 +81,10 @@ type repoRequest struct {
 // Overlapping fetches, pushes and pulls of one repository fail on ref locks.
 var repoFetchMu sync.Mutex
 
+// repoActionsMu is held for reading while a Repositories action runs. A server
+// swap takes it, so a push or commit finishes even when its page has left.
+var repoActionsMu sync.RWMutex
+
 // repoGit returns stdout untrimmed, because porcelain lines start with spaces.
 func repoGit(timeout time.Duration, path string, args ...string) (string, error) {
 	return repoGitEnv(timeout, path, nil, args...)
@@ -431,6 +435,8 @@ func readRepoStatuses(projects []Project, fetch bool) []repoStatus {
 // HTTP keeps slow fetches out of the serialized workspace actions.
 func registerReposActions(app *r.App) {
 	app.POST("/repos/action", func(w http.ResponseWriter, req *http.Request) {
+		repoActionsMu.RLock()
+		defer repoActionsMu.RUnlock()
 		if origin := req.Header.Get("Origin"); origin != "" {
 			parsed, err := url.Parse(origin)
 			if err != nil || parsed.Host != req.Host {

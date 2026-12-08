@@ -253,6 +253,11 @@ install: ## Build and install Libro locally
 	rm -f "$$SCRIPT_DIR/libro" "$$SCRIPT_DIR/libro.exe"
 	go clean -cache -testcache 2>/dev/null || true
 	go mod tidy
+	# Fingerprint of the code the holder runs (terminals, agent integration,
+	# bundled tools); a reload cannot load a change to it. Taken after tidy.
+	HOLDER_FILES=("$$SCRIPT_DIR"/go.mod "$$SCRIPT_DIR"/go.sum "$$SCRIPT_DIR"/internal/holder*.go "$$SCRIPT_DIR"/internal/backend_control.go "$$SCRIPT_DIR"/internal/cli_tools.go "$$SCRIPT_DIR"/internal/port.go "$$SCRIPT_DIR"/internal/terminals.go "$$SCRIPT_DIR"/internal/desktop*.go "$$SCRIPT_DIR"/internal/components/terminal*.go "$$SCRIPT_DIR"/internal/components/managed_terminal.go "$$SCRIPT_DIR"/internal/components/agent_*.go "$$SCRIPT_DIR"/internal/components/process_*.go "$$SCRIPT_DIR"/internal/components/ids.go "$$SCRIPT_DIR"/internal/components/util.go "$$SCRIPT_DIR"/tools/*)
+	HOLDER=$$(for file in "$${HOLDER_FILES[@]}"; do [[ "$$file" == *_test.go || ! -f "$$file" ]] || cat "$$file"; done | { command -v sha256sum >/dev/null && sha256sum || shasum -a 256; } | cut -c1-12)
+	LDFLAGS="$$LDFLAGS -X $${MODULE}/internal/version.Holder=$${HOLDER}"
 	ok "Clean"
 	
 	# ---------------------------------------------------------------------------
@@ -335,6 +340,9 @@ install: ## Build and install Libro locally
 	    ok "Running Libro reloaded with the new build"
 	    if [[ "$$APP_FILES_CHANGED" == true ]]; then
 	        info "Desktop files changed; run 'libro restart' to use them (stops terminals and agents)"
+	    fi
+	    if [[ "$$reload_output" != *'"restartNeeded":false'* ]]; then
+	        info "Running Libro keeps its earlier terminal and agent code; run 'libro restart' to use the new one (stops terminals and agents)"
 	    fi
 	elif [[ "$$reload_output" != *"start Libro first"* ]]; then
 	    info "Running Libro kept its build: $$reload_output"
@@ -676,6 +684,11 @@ release: ## Bump, build, tag, push, and publish a release
 	info "Cleaning up..."
 	rm -f "$$SCRIPT_DIR/libro"
 	go mod tidy
+	# Fingerprint of the code the holder runs (terminals, agent integration,
+	# bundled tools); a reload cannot load a change to it. Taken after tidy.
+	HOLDER_FILES=("$$SCRIPT_DIR"/go.mod "$$SCRIPT_DIR"/go.sum "$$SCRIPT_DIR"/internal/holder*.go "$$SCRIPT_DIR"/internal/backend_control.go "$$SCRIPT_DIR"/internal/cli_tools.go "$$SCRIPT_DIR"/internal/port.go "$$SCRIPT_DIR"/internal/terminals.go "$$SCRIPT_DIR"/internal/desktop*.go "$$SCRIPT_DIR"/internal/components/terminal*.go "$$SCRIPT_DIR"/internal/components/managed_terminal.go "$$SCRIPT_DIR"/internal/components/agent_*.go "$$SCRIPT_DIR"/internal/components/process_*.go "$$SCRIPT_DIR"/internal/components/ids.go "$$SCRIPT_DIR"/internal/components/util.go "$$SCRIPT_DIR"/tools/*)
+	HOLDER=$$(for file in "$${HOLDER_FILES[@]}"; do [[ "$$file" == *_test.go || ! -f "$$file" ]] || cat "$$file"; done | { command -v sha256sum >/dev/null && sha256sum || shasum -a 256; } | cut -c1-12)
+	LDFLAGS="$$LDFLAGS -X $${MODULE}/internal/version.Holder=$${HOLDER}"
 	ok "Clean"
 	
 	# ---------------------------------------------------------------------------

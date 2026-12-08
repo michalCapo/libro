@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"libro/internal/components"
+	"libro/internal/version"
 )
 
 // holder is the process `libro` runs. It owns the HTTP port, every terminal
@@ -162,17 +163,28 @@ func (h *holder) frontHandler() http.Handler {
 		if h.tm.ServeLiveTerminal(w, req) {
 			return
 		}
-		ctx, cancel := context.WithTimeout(req.Context(), time.Minute)
-		addr, done := h.acquire(ctx, false)
+		// A swap waits for requests such as a Git push to finish. Sockets stay
+		// open for the page's life, so they are not waited for.
+		counted := !strings.EqualFold(req.Header.Get("Upgrade"), "websocket")
+		ctx, cancel := context.WithTimeout(req.Context(), swapWait)
+		addr, done := h.acquire(ctx, counted)
 		cancel()
 		if addr == "" {
 			http.Error(w, "Libro is starting", http.StatusServiceUnavailable)
 			return
 		}
-		done()
+		defer done()
 		h.proxy(addr).ServeHTTP(w, req)
 	})
 }
+
+// requestWait bounds how long a swap waits for running requests, and then for
+// the server's own running actions; swapWait covers a whole swap, so requests
+// that arrive meanwhile wait for the next server instead of failing.
+const (
+	requestWait = 2 * time.Minute
+	swapWait    = 5 * time.Minute
+)
 
 // acquire waits for a ready server. A counted request holds a swap until done.
 func (h *holder) acquire(ctx context.Context, counted bool) (string, func()) {
@@ -257,7 +269,7 @@ func (h *holder) controlHandler(token string) http.Handler {
 			_ = json.NewEncoder(w).Encode(reply)
 			return
 		}
-		ctx, cancel := context.WithTimeout(req.Context(), time.Minute)
+		ctx, cancel := context.WithTimeout(req.Context(), swapWait)
 		addr, done := h.acquire(ctx, true)
 		cancel()
 		if addr == "" {
@@ -378,16 +390,17 @@ func (h *holder) stopServer(action string) {
 		return
 	default:
 	}
-	// Commands the server already runs finish first; new ones wait for the next server.
+	// Requests the server already runs finish first; new ones wait for the next server.
 	select {
 	case <-drained:
-	case <-time.After(30 * time.Second):
+	case <-time.After(requestWait):
 	}
 	if addr != "" {
 		req, err := http.NewRequest(http.MethodPost, "http://"+addr+"/_libro/holder", strings.NewReader(`"`+action+`"`))
 		if err == nil {
 			req.Header.Set("Authorization", "Bearer "+h.token)
-			client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 30 * time.Second}
+			// The server waits for its own running actions first.
+			client := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: requestWait}
 			if response, err := client.Do(req); err == nil {
 				_ = response.Body.Close()
 			}
@@ -470,7 +483,8 @@ func (h *holder) reload() (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := checkServerBinary(next); err != nil {
+	restartNeeded, err := checkServerBinary(next)
+	if err != nil {
 		return nil, err
 	}
 	old := h.current
@@ -488,19 +502,23 @@ func (h *holder) reload() (map[string]any, error) {
 		h.previous, h.current = old, next
 	}
 	h.pruneServerCopies()
-	return map[string]any{"reloaded": true}, nil
+	return map[string]any{"reloaded": true, "restartNeeded": restartNeeded}, nil
 }
 
 // checkServerBinary runs `serve --check` of the installed build. Builds from
 // before the holder, or with another protocol, need a full restart.
-func checkServerBinary(binary string) error {
+// It reports whether the build changes code the holder runs, which only a
+// full restart loads.
+func checkServerBinary(binary string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, binary, "serve", "--check").Output()
 	if err != nil || strings.TrimSpace(string(output)) != fmt.Sprintf("libro-server %d", holderProtocol) {
-		return errors.New("the installed Libro cannot replace the running server; restart Libro (libro restart)")
+		return false, errors.New("the installed Libro cannot replace the running server; restart Libro (libro restart)")
 	}
-	return nil
+	output, err = exec.CommandContext(ctx, binary, "serve", "--holder-code").Output()
+	holder := strings.TrimSpace(string(output))
+	return err == nil && holder != "" && version.Holder != "" && holder != version.Holder, nil
 }
 
 // serverCopy copies the installed binary next to the data, named by its
@@ -515,7 +533,7 @@ func (h *holder) serverCopy(binary string) (string, error) {
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
-	dir := filepath.Join(h.dataDir, "servers")
+	dir := h.serversDir()
 	path := filepath.Join(dir, name)
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
@@ -544,9 +562,15 @@ func (h *holder) serverCopy(binary string) (string, error) {
 	return path, nil
 }
 
+// serversDir holds this holder's server copies. Holders of one instance on
+// other ports, such as development instances of several threads, keep their own.
+func (h *holder) serversDir() string {
+	return filepath.Join(h.dataDir, "servers", Port())
+}
+
 // pruneServerCopies keeps the copies of the current and the previous server.
 func (h *holder) pruneServerCopies() {
-	dir := filepath.Join(h.dataDir, "servers")
+	dir := h.serversDir()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
