@@ -1,6 +1,7 @@
 package libro
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
@@ -291,19 +292,74 @@ func registerThreadActions(app *r.App, switchWorkspace func(string, string, stri
 		response, _ := switchWorkspace(sid, workspace, agentID)
 		return response, nil
 	})
-	registerWorkspaceAction(app, "thread.rename", func(_ *r.Context, in actionThreadRenameInput) (r.Result, error) {
-		return applyThreadTitle(sm.Get(inputSID(in.SID)), in), nil
-	})
 	registerWorkspaceAction(app, "thread.description", func(_ *r.Context, in actionThreadDescriptionInput) (r.Result, error) {
 		return describeThreadByHand(inputSID(in.SID), in.Name, in.Description), nil
 	})
-	registerWorkspaceAction(app, "worktree.title", func(_ *r.Context, in actionWorktreeTitleInput) (r.Result, error) {
-		return applyWorktreeTitle(sm.Get(inputSID(in.SID)), in), nil
-	})
+}
+
+// startAgentTitles describes threads with their agents' titles. The backend
+// does it, so a thread no window shows, such as one made on the phone, gets its
+// description too, and every window shows it.
+func startAgentTitles(app *r.App) context.CancelFunc {
+	ctx, cancel := context.WithCancel(context.Background())
+	terminals := tm
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-terminals.AgentTitleSignal():
+			}
+			for _, title := range terminals.TakeAgentTitles() {
+				backendActionMu.Lock()
+				if ctx.Err() == nil {
+					// A title does not restore a workspace that is not loaded.
+					sm.backendMu.Lock()
+					sid := sm.backendSID
+					sm.backendMu.Unlock()
+					if update := applyAgentTitle(sid, title); !update.Empty() {
+						if err := app.Broadcast(update); err != nil {
+							log.Printf("libro: thread description update: %v", err)
+						}
+					}
+				}
+				backendActionMu.Unlock()
+			}
+		}
+	}()
+	return cancel
+}
+
+// applyAgentTitle requires backendActionMu. Only an agent in the main area names its thread.
+func applyAgentTitle(sid string, title components.AgentTitle) r.Result {
+	panel, workspace, _, found := sm.workspaceApp(sid, title.AppID)
+	if sid == "" || !found || appDock(panel) != "center" {
+		return r.Result{}
+	}
+	state := sm.Get(sid)
+	if state.thread(workspace) != nil {
+		return applyThreadTitle(state, threadTitleInput{AppID: title.AppID, ID: workspace, Name: title.Title, Fallback: title.Fallback})
+	}
+	return applyWorktreeTitle(state, worktreeTitleInput{AppID: title.AppID, Project: workspace, Name: title.Title, Fallback: title.Fallback})
+}
+
+// threadTitleInput and worktreeTitleInput are titles an agent gave its terminal.
+type threadTitleInput struct {
+	AppID    string
+	ID       string
+	Name     string
+	Fallback bool
+}
+
+type worktreeTitleInput struct {
+	AppID    string
+	Name     string
+	Project  string
+	Fallback bool
 }
 
 // applyThreadTitle saves a title reported by a thread's agent CLI.
-func applyThreadTitle(state *AppState, in actionThreadRenameInput) r.Result {
+func applyThreadTitle(state *AppState, in threadTitleInput) r.Result {
 	id := in.ID
 	name := strings.TrimSpace(in.Name)
 	if runes := []rune(name); len(runes) > 200 {
@@ -339,7 +395,7 @@ func applyThreadTitle(state *AppState, in actionThreadRenameInput) r.Result {
 }
 
 // applyWorktreeTitle saves a title reported by the agent CLI of a checkout or worktree.
-func applyWorktreeTitle(state *AppState, in actionWorktreeTitleInput) r.Result {
+func applyWorktreeTitle(state *AppState, in worktreeTitleInput) r.Result {
 	name := strings.TrimSpace(in.Name)
 	if runes := []rune(name); len(runes) > 200 {
 		name = string(runes[:200])

@@ -117,6 +117,17 @@ type TerminalManager struct {
 	launchMu     sync.Mutex // serializes launches with StopAll
 	stopped      bool       // set by StopAll, guarded by launchMu
 	stops        uint64     // StopAll count, guarded by launchMu
+	titleMu      sync.Mutex
+	titles       []AgentTitle // waiting for TakeAgentTitles, in order
+	titleSignal  chan struct{}
+}
+
+// AgentTitle is a description an agent gave its terminal. An empty Title
+// clears the description; Fallback marks a first prompt.
+type AgentTitle struct {
+	AppID    string
+	Title    string
+	Fallback bool
 }
 
 // TerminalSession is one PTY process plus its connected browser clients.
@@ -153,6 +164,7 @@ type TerminalSession struct {
 	titlePriority      int
 	titleCleared       bool // replay the clear to clients that missed it
 	reportSession      func(string)
+	queueTitle         func(AgentTitle)
 	agentWorked        bool
 	agentEnded         bool
 	codexReported      string // last Codex title state, before waiting for spawned agents
@@ -205,7 +217,35 @@ const (
 
 // NewTerminalManager creates a PTY terminal manager.
 func NewTerminalManager() *TerminalManager {
-	return &TerminalManager{sessions: make(map[string]*TerminalSession), logs: make(map[string]*terminalLog)}
+	return &TerminalManager{sessions: make(map[string]*TerminalSession), logs: make(map[string]*terminalLog), titleSignal: make(chan struct{}, 1)}
+}
+
+// AgentTitleSignal receives when TakeAgentTitles has titles, also from
+// terminals no browser shows.
+func (tm *TerminalManager) AgentTitleSignal() <-chan struct{} {
+	return tm.titleSignal
+}
+
+// TakeAgentTitles returns the titles agents gave their terminals since the
+// last call, in order. A browser connecting to a terminal repeats its title.
+func (tm *TerminalManager) TakeAgentTitles() []AgentTitle {
+	tm.titleMu.Lock()
+	defer tm.titleMu.Unlock()
+	titles := tm.titles
+	tm.titles = nil
+	return titles
+}
+
+// queueAgentTitle never waits for the reader, which takes the workspace lock
+// while terminal callers hold their own locks.
+func (tm *TerminalManager) queueAgentTitle(title AgentTitle) {
+	tm.titleMu.Lock()
+	tm.titles = append(tm.titles, title)
+	tm.titleMu.Unlock()
+	select {
+	case tm.titleSignal <- struct{}{}:
+	default:
+	}
 }
 
 // SetReplayOutput enables bounded recent output replay for frontend reconnects.
@@ -300,6 +340,7 @@ func (tm *TerminalManager) startTerminal(generation uint64, appID, command, cwd 
 	s := &TerminalSession{
 		ID:            appID,
 		AppID:         appID,
+		queueTitle:    tm.queueAgentTitle,
 		Command:       command,
 		Cwd:           cwd,
 		Writable:      writable,
@@ -701,6 +742,10 @@ func (s *TerminalSession) addClient(c *terminalClient) {
 	}
 	if s.agentTitle != "" || s.titleCleared {
 		_ = c.send(terminalWSMessage{Type: "agent-title", Data: s.agentTitle, Fallback: s.titlePriority == 1})
+		// A title refused before, for example while the thread had a typed description, gets another chance.
+		if s.queueTitle != nil {
+			s.queueTitle(AgentTitle{AppID: s.AppID, Title: s.agentTitle, Fallback: s.titlePriority == 1})
+		}
 	}
 	// Always sent, so a reconnected or replaced panel drops an older list.
 	_ = c.send(terminalWSMessage{Type: "agent-prompts", Prompts: s.agentPrompts})
@@ -781,6 +826,9 @@ func (s *TerminalSession) acceptInput(c *terminalClient, data []byte) bool {
 }
 
 func (s *TerminalSession) broadcast(msg terminalWSMessage) {
+	if msg.Type == "agent-title" && s.queueTitle != nil {
+		s.queueTitle(AgentTitle{AppID: s.AppID, Title: msg.Data, Fallback: msg.Fallback})
+	}
 	s.mu.Lock()
 	clients := make([]*terminalClient, 0, len(s.clients))
 	for c := range s.clients {

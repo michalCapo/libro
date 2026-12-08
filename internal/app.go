@@ -1657,8 +1657,9 @@ func Run(assets embed.FS, desktop bool) error {
 	defer cleanup()
 	stopUpdates := startAgentUpdates(app)
 	stopGitRefresh := startProjectGitRefresh(app)
+	stopTitles := startAgentTitles(app)
 	backendCleanupMu.Lock()
-	backendCleanup = func() { cleanup(); stopUpdates(); stopGitRefresh() }
+	backendCleanup = func() { cleanup(); stopUpdates(); stopGitRefresh(); stopTitles() }
 	backendCleanupMu.Unlock()
 	defer stopBackend()
 	backendActionMu.Lock()

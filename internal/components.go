@@ -3542,7 +3542,7 @@ func terminalFrameSetupJS() string {
                                 window.dispatchEvent(new Event('libro-process-status'));
                                 return;
                             }
-                            if (msg.type === 'agent-title') { updateAgentTitle(msg.data || '', !!msg.fallback); return; }
+                            if (msg.type === 'agent-title') { updateAgentTitle(msg.data || ''); return; }
 							if (msg.type === 'agent-prompts') { if (window.libroPrompts) window.libroPrompts.set(appID, msg.prompts || []); return; }
 							if (msg.type === 'agent-status') {
 								window.__libroAgentStatuses = window.__libroAgentStatuses || {};
@@ -3584,16 +3584,11 @@ func terminalFrameSetupJS() string {
 						ws.onerror = function() { try { ws.close(); } catch (err) {} };
 					}
 
-                    // An empty task clears the description when the agent starts a new session.
-                    function updateAgentTitle(task, fallback) {
+                    // The panel's tab shows the agent's task; the backend saves it as the thread's description.
+                    // An empty task clears it when the agent starts a new session.
+                    function updateAgentTitle(task) {
                         const frame = document.getElementById('frame-' + appID);
-                        if (!frame || frame.dataset.dock !== 'center') return;
-                        frame.dataset.taskTitle = task;
-                        const grid = frame.closest('[data-workspace-project]');
-                        const threadId = grid && grid.dataset.workspaceProject;
-                        if (!threadId || !window.__ws) return;
-                        if (threadId.indexOf('thread:') === 0) __ws.call('thread.rename', {sid:sid, appId:appID, id:threadId, name:task, fallback:fallback});
-                        else __ws.call('worktree.title', {sid:sid, appId:appID, project:threadId, name:task, fallback:fallback});
+                        if (frame && frame.dataset.dock === 'center') frame.dataset.taskTitle = task;
                     }
 
 					term.onData(function(data) {

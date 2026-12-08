@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"libro/internal/components"
+
 	_ "modernc.org/sqlite"
 )
 
@@ -44,7 +46,7 @@ func describeOK(t *testing.T, sid, description string) {
 func TestDescribeOutranksGeneratedTitlesInItsSession(t *testing.T) {
 	sid, path, state := descriptionFixture(t)
 	title := func(name string) {
-		applyWorktreeTitle(state, actionWorktreeTitleInput{AppID: "first", Project: "repo/branch", Name: name})
+		applyWorktreeTitle(state, worktreeTitleInput{AppID: "first", Project: "repo/branch", Name: name})
 	}
 	title("Shared email link")
 	describeOK(t, sid, "  Teams page:\nlabels ")
@@ -81,7 +83,7 @@ func TestDescribeOutranksGeneratedTitlesInItsSession(t *testing.T) {
 func TestFallbackReplacesDescriptionOfEarlierSession(t *testing.T) {
 	sid, path, state := descriptionFixture(t)
 	describeOK(t, sid, "Old work")
-	fallback := actionWorktreeTitleInput{AppID: "first", Project: "repo/branch", Name: "Fix login", Fallback: true}
+	fallback := worktreeTitleInput{AppID: "first", Project: "repo/branch", Name: "Fix login", Fallback: true}
 	applyWorktreeTitle(state, fallback)
 	if got := worktreeTitle(path); got != "Old work" {
 		t.Fatalf("prompt replaced this session's description: %q", got)
@@ -98,7 +100,7 @@ func TestFallbackReplacesDescriptionOfEarlierSession(t *testing.T) {
 	}
 	describeOK(t, sid, "Old work")
 	state.Apps[0].SessionID = "three"
-	applyThreadTitle(state, actionThreadRenameInput{AppID: "first", ID: "thread:plain", Name: "Fix login", Fallback: true})
+	applyThreadTitle(state, threadTitleInput{AppID: "first", ID: "thread:plain", Name: "Fix login", Fallback: true})
 	if got := state.thread("thread:plain").Name; got != "Fix login" {
 		t.Fatalf("prompt did not replace the old thread description: %q", got)
 	}
@@ -113,7 +115,7 @@ func TestDescribeKeepsThreadNameUntilNewSession(t *testing.T) {
 	}
 	describeOK(t, sid, "Teams page")
 	rename := func(name string) {
-		applyThreadTitle(state, actionThreadRenameInput{AppID: "first", ID: "thread:plain", Name: name})
+		applyThreadTitle(state, threadTitleInput{AppID: "first", ID: "thread:plain", Name: name})
 	}
 	rename("Generated title")
 	rename("")
@@ -211,7 +213,7 @@ func TestHandDescriptionStaysUntilCleared(t *testing.T) {
 	want(worktreeTitle(path), "My text")
 	describeOK(t, sid, "Agent text")
 	state.Apps[0].SessionID = "two"
-	applyWorktreeTitle(state, actionWorktreeTitleInput{AppID: "first", Project: "repo/branch", Name: "Generated"})
+	applyWorktreeTitle(state, worktreeTitleInput{AppID: "first", Project: "repo/branch", Name: "Generated"})
 	if err := clearAgentTitle(path); err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +224,7 @@ func TestHandDescriptionStaysUntilCleared(t *testing.T) {
 	state.Apps = apps
 	describeThreadByHand(sid, "repo/branch", " ")
 	want(worktreeTitle(path), "")
-	applyWorktreeTitle(state, actionWorktreeTitleInput{AppID: "first", Project: "repo/branch", Name: "Generated"})
+	applyWorktreeTitle(state, worktreeTitleInput{AppID: "first", Project: "repo/branch", Name: "Generated"})
 	want(worktreeTitle(path), "Generated")
 
 	state.ActiveProject = "thread:plain"
@@ -232,8 +234,27 @@ func TestHandDescriptionStaysUntilCleared(t *testing.T) {
 	}
 	describeThreadByHand(sid, "thread:plain", "My text")
 	describeOK(t, sid, "Agent text")
-	applyThreadTitle(state, actionThreadRenameInput{AppID: "first", ID: "thread:plain", Name: "Generated"})
+	applyThreadTitle(state, threadTitleInput{AppID: "first", ID: "thread:plain", Name: "Generated"})
 	want(state.thread("thread:plain").Name, "My text")
 	describeThreadByHand(sid, "thread:plain", "")
 	want(state.thread("thread:plain").Name, "New thread")
+}
+
+// The backend describes a thread from its agent's title, also when no window shows the thread.
+func TestAgentTitleDescribesHiddenThreads(t *testing.T) {
+	sid, path, state := descriptionFixture(t)
+	state.Threads = []Thread{{ID: "thread:hidden", Name: "New thread", Path: t.TempDir()}}
+	state.snapshots["thread:hidden"] = &projectSnapshot{Apps: []Application{{ID: "hidden", Type: AppTypeTerminal, PluginID: "claude", Dock: "center"}}}
+	if _, err := db.Exec(`INSERT INTO threads (id, name) VALUES ('thread:hidden', 'New thread')`); err != nil {
+		t.Fatal(err)
+	}
+	applyAgentTitle(sid, components.AgentTitle{AppID: "hidden", Title: "Fix login", Fallback: true})
+	if got := state.thread("thread:hidden").Name; got != "Fix login" {
+		t.Fatalf("hidden thread = %q", got)
+	}
+	applyAgentTitle(sid, components.AgentTitle{AppID: "first", Title: "Teams page"})
+	applyAgentTitle(sid, components.AgentTitle{AppID: "second", Title: "Other agent"})
+	if got := worktreeTitle(path); got != "Teams page" {
+		t.Fatalf("worktree = %q", got)
+	}
 }

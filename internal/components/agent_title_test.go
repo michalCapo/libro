@@ -3,6 +3,7 @@ package components
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -278,4 +279,18 @@ func TestSessionReportResendsTitleState(t *testing.T) {
 	next("New")
 	session.setAgentStatus("session:three")
 	next("New")
+}
+
+// Titles reach the backend in order with no browser attached, however many arrive before it reads them.
+func TestAgentTitlesReachBackendWithoutBrowser(t *testing.T) {
+	tm := NewTerminalManager()
+	s := &TerminalSession{AppID: "agent", clients: make(map[*terminalClient]bool), queueTitle: tm.queueAgentTitle}
+	for i := range 300 {
+		s.setAgentTitle(fmt.Sprint("Task ", i), 2)
+	}
+	<-tm.AgentTitleSignal()
+	titles := tm.TakeAgentTitles()
+	if len(titles) != 300 || titles[299] != (AgentTitle{AppID: "agent", Title: "Task 299"}) {
+		t.Fatalf("got %d titles, last %+v", len(titles), titles[len(titles)-1])
+	}
 }
