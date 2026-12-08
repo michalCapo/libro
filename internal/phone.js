@@ -8,15 +8,15 @@
   style.textContent = props.css;
   document.head.appendChild(style);
 
-  const statusText = {working: 'Working', done: 'Your turn'};
+  const statusText = {working: 'agents working', done: 'all agents done'};
+  // The card icon as the desktop sidebar shows it: the agent status, otherwise the kind of thread.
+  const cardIcon = {working: 'sync', done: 'check_circle_outline', worktree: 'account_tree'};
   const kindIcon = {agent: 'smart_toy', tool: 'build', terminal: 'terminal', other: 'public'};
   // Keys a phone keyboard lacks, in the order agents need them.
   const keys = [['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Enter', '\r'], ['Ctrl+C', '\x03'], ['1', '1'], ['2', '2'], ['3', '3']];
   let threads = props.threads || [];
   let open = null; // {thread, panel, el}
   let shown = JSON.stringify(threads);
-  // Each panel keeps its own unsent message, so a message never goes to another panel.
-  const drafts = new Map();
   let fontSize = 12;
   try { fontSize = Math.min(20, Math.max(8, Number(localStorage.getItem('libro.phone.fontSize')) || 12)); } catch (_) {}
 
@@ -58,20 +58,12 @@
     key.dataset.key = data;
     keyRow.append(key);
   });
-  const compose = node('form', 'ph-compose');
-  const input = node('textarea');
-  input.rows = 1;
-  input.placeholder = 'Message';
-  input.setAttribute('aria-label', 'Message');
-  input.enterKeyHint = 'send';
-  const send = button('ph-send', 'Send', icon('arrow_upward'));
-  send.type = 'submit';
-  compose.append(input, send);
-  root.append(bar, tabs, list, screen, note, keyRow, compose);
+  root.append(bar, tabs, list, screen, note, keyRow);
 
   function threadStatus(thread) {
+    // As on the desktop: done only when no agent works.
     const states = thread.panels.filter(panel => panel.kind === 'agent').map(panelStatus);
-    return states.includes('done') ? 'done' : states.includes('working') ? 'working' : '';
+    return states.includes('working') ? 'working' : states.includes('done') ? 'done' : '';
   }
   function panelStatus(panel) {
     const live = window.__libroAgentStatuses && window.__libroAgentStatuses[panel.id];
@@ -86,20 +78,28 @@
       list.append(empty);
       return;
     }
-    threads.forEach(thread => {
-      const card = button('ph-card', thread.title || 'Thread');
+    // Cards as in the desktop sidebar: a tall number, the description, then the project and branch and the status icon.
+    threads.forEach((thread, index) => {
       const status = threadStatus(thread);
+      const card = button('ph-card', threadTitle(thread) + (status ? ': ' + statusText[status] : ''));
       if (status) card.dataset.status = status;
-      const text = node('span', 'ph-card-text');
-      text.append(node('strong', '', thread.title || 'Thread'));
-      if (thread.context) text.append(node('small', '', thread.context));
-      const meta = node('span', 'ph-card-meta');
-      if (status) meta.append(node('span', 'ph-status', statusText[status]));
-      meta.append(icon('chevron_right'));
-      card.append(node('span', 'ph-dot'), text, meta);
+      if (thread.kind) card.dataset.kind = thread.kind;
+      const meta = node('small', 'ph-card-meta');
+      if (thread.project) meta.append(node('span', 'ph-card-project', thread.project));
+      if (thread.branch) meta.append(node('span', 'ph-card-branch', thread.branch));
+      // Numbered as the desktop numbers its cards, up to nine.
+      card.append(node('span', 'ph-card-number', index < 9 ? String(index + 1) : ''), node('strong', '', thread.title || ''), meta, icon(cardIcon[status] || cardIcon[thread.kind] || 'chat_bubble_outline'));
       card.onclick = () => show(thread.id, '', true);
       list.append(card);
     });
+  }
+
+  // A card without a description goes by its branch, as on the desktop.
+  function threadTitle(thread) {
+    return thread.title || thread.branch || thread.project || 'Thread';
+  }
+  function threadPlace(thread) {
+    return [thread.project, thread.branch].filter(Boolean).join(' / ');
   }
 
   function renderTabs() {
@@ -131,13 +131,12 @@
     const panel = thread && (thread.panels.find(item => item.id === panelID) || thread.panels.find(item => item.kind === 'agent' && item.terminal) || thread.panels.find(item => item.terminal) || thread.panels[0]);
     if (!panel) { showList(); return; }
     if (push) history.pushState({thread: thread.id}, '', threadHash(thread.id));
-    if (!open || open.panel.id !== panel.id) switchDraft(panel.id);
     const same = open && open.panel.id === panel.id && open.panel.terminal === panel.terminal && open.el;
     if (!same) closeTerminal();
     open = {thread, panel, el: same ? open.el : null};
     root.dataset.view = 'panel';
-    title.textContent = thread.title || 'Thread';
-    subtitle.textContent = thread.context || '';
+    title.textContent = threadTitle(thread);
+    subtitle.textContent = thread.title ? threadPlace(thread) : thread.branch ? thread.project || '' : '';
     renderTabs();
     const terminal = !!panel.terminal;
     root.dataset.terminal = String(terminal);
@@ -155,15 +154,7 @@
     }
   }
 
-  function switchDraft(panelID) {
-    if (open) drafts.set(open.panel.id, input.value);
-    input.value = drafts.get(panelID) || '';
-    drafts.delete(panelID);
-    resizeInput();
-  }
-
   function showList() {
-    if (open) switchDraft('');
     closeTerminal();
     open = null;
     root.dataset.view = 'list';
@@ -200,27 +191,31 @@
     const key = event.target.closest('.ph-key');
     if (key) sendKeys(key.dataset.key);
   });
-  send.addEventListener('pointerdown', event => event.preventDefault());
-  compose.addEventListener('submit', event => {
+
+  // xterm scrolls neither by touch nor by wheel on a phone, so a drag or the wheel moves the terminal here.
+  // A tap, which may move the finger a little, still reaches the terminal and opens the phone keyboard for typing into it.
+  let touch = null; // {x, y, dragging}
+  screen.addEventListener('touchstart', event => {
+    touch = event.touches.length === 1 ? {x: event.touches[0].clientX, y: event.touches[0].clientY, dragging: false} : null;
+  }, {passive: true});
+  screen.addEventListener('touchmove', event => {
+    if (!touch || !open || !open.el) return;
+    const point = event.touches[0];
+    if (!touch.dragging && Math.hypot(point.clientX - touch.x, point.clientY - touch.y) < 8) return;
+    touch.dragging = true;
     event.preventDefault();
-    if (!open || !open.panel.terminal) return;
-    const text = input.value;
-    if (text.trim() && !window.__libroTerminalPaste(open.panel.id, text)) return;
-    sendKeys('\r');
-    input.value = '';
-    resizeInput();
-  });
-  // Enter sends, also from phone keyboards that report no key; Shift+Enter on a hardware keyboard adds a line.
-  let shiftEnter = false;
-  input.addEventListener('keydown', event => { shiftEnter = event.key === 'Enter' && event.shiftKey; });
-  input.addEventListener('beforeinput', event => {
-    if ((event.inputType === 'insertLineBreak' || event.inputType === 'insertParagraph') && !shiftEnter) { event.preventDefault(); compose.requestSubmit(); }
-  });
-  function resizeInput() {
-    input.style.height = 'auto';
-    input.style.height = Math.min(input.scrollHeight, 132) + 'px';
-  }
-  input.addEventListener('input', resizeInput);
+    window.__libroTerminalScroll(open.panel.id, touch.y - point.clientY, 0, point.clientX, point.clientY);
+    touch.y = point.clientY;
+  }, {passive: false});
+  screen.addEventListener('touchend', () => { touch = null; });
+  screen.addEventListener('touchcancel', () => { touch = null; });
+  // The terminal's own wheel input passes; it is not trusted.
+  screen.addEventListener('wheel', event => {
+    if (!event.isTrusted || !open || !open.el) return;
+    event.preventDefault();
+    event.stopPropagation();
+    window.__libroTerminalScroll(open.panel.id, event.deltaY, event.deltaMode, event.clientX, event.clientY);
+  }, {capture: true, passive: false});
 
   function setFontSize(size) {
     fontSize = Math.min(20, Math.max(8, size));
@@ -235,7 +230,7 @@
     if (threads.some(item => item.id === id)) show(id, '', false); else showList();
   });
 
-  // The page follows the visible area, so the phone keyboard does not cover the keys and the message field.
+  // The page follows the visible area, so the phone keyboard does not cover the terminal and the keys.
   const viewport = window.visualViewport;
   function fitViewport() {
     if (!viewport) return;

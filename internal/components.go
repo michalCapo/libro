@@ -3121,6 +3121,8 @@ func terminalFrameSetupJS() string {
 			function setStatus(el, text) {
 				var status = el.querySelector('[data-terminal-status]');
 				if (status) status.textContent = text || '';
+				// The phone page shows it over the terminal.
+				el.dataset.connection = text || '';
 			}
 
 			function terminalSelection(term) {
@@ -3599,6 +3601,13 @@ func terminalFrameSetupJS() string {
 						if (!data) return;
 						sendTerminalInput(controller, data);
 					});
+					// Mouse reports in the default encoding are bytes, which must not pass through UTF-8.
+					term.onBinary(function(data) {
+						if (!controller.ws || controller.ws.readyState !== WebSocket.OPEN) return;
+						var payload = new Uint8Array(data.length + 1);
+						for (var i = 0; i < data.length; i++) payload[i + 1] = data.charCodeAt(i) & 255;
+						controller.ws.send(payload);
+					});
 					term.onResize(function(size) {
 						if (!isVisibleTerminal(el)) return;
 						sendResize(controller, size.cols, size.rows);
@@ -3669,12 +3678,29 @@ func terminalFrameSetupJS() string {
 				return true;
 			};
 
-			// Pastes text as the terminal's own paste does, bracketed only when the program asked for it.
-			window.__libroTerminalPaste = function(appID, text) {
+			// Scrolls as the wheel does at point x, y, for pages where xterm does not scroll by touch or wheel itself:
+			// the scrollback, or wheel input for a program that reads the mouse or uses the alternate screen.
+			// deltaMode is a WheelEvent's: pixels, lines or pages. A remainder below one line carries over only
+			// within one gesture and one scrolling mode.
+			window.__libroTerminalScroll = function(appID, deltaY, deltaMode, x, y) {
 				var controller = terminalController(appID);
-				if (!controller || !controller.ws || controller.ws.readyState !== WebSocket.OPEN) return false;
-				controller.term.paste(text);
-				return true;
+				var term = controller && controller.term;
+				var screen = term && term.element && term.element.querySelector('.xterm-screen');
+				var cell = screen && term.rows ? screen.clientHeight / term.rows : 0;
+				if (!cell) return;
+				var scrollback = term.buffer.active.type === 'normal' && term.modes.mouseTrackingMode === 'none';
+				var now = Date.now();
+				if (now - (controller.scrollAt || 0) > 300 || controller.scrollback !== scrollback) controller.scrollRest = 0;
+				controller.scrollAt = now;
+				controller.scrollback = scrollback;
+				controller.scrollRest += deltaMode === 1 ? deltaY * cell : deltaMode === 2 ? deltaY * screen.clientHeight : deltaY;
+				var lines = Math.trunc(controller.scrollRest / cell);
+				if (!lines) return;
+				controller.scrollRest -= lines * cell;
+				if (scrollback) { term.scrollLines(lines); return; }
+				for (var i = 0; i < Math.abs(lines); i++) {
+					screen.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaMode: 1, deltaY: Math.sign(lines), clientX: x, clientY: y }));
+				}
 			};
 
 			window.__libroTerminalFontSize = function(appID, size) {

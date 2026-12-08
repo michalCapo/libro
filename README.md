@@ -100,10 +100,12 @@ makes Libro available on an Android phone:
    phone's browser.
 
 A phone opens Libro's phone page (`/m`). It lists the threads that have open
-panels, with the agent status: working, or your turn. A thread opens its agent
-on the whole screen; the tabs above it switch to the thread's other terminals.
-Below the terminal are the keys a phone keyboard lacks (Esc, Tab, Shift+Tab,
-arrows, Enter, Ctrl+C, 1–3) and a message field that sends its text with Enter.
+panels as cards like the desktop sidebar: number, description, project and
+branch, and the agent status. A thread opens its agent on the whole screen; the
+tabs above it switch to the thread's other terminals. A tap on the terminal
+opens the phone keyboard for typing into it, and a drag scrolls it. Below the
+terminal are the keys a phone keyboard lacks (Esc, Tab, Shift+Tab, arrows,
+Enter, Ctrl+C, 1–3).
 The text size buttons in the top bar change the terminal text on the phone only.
 
 The phone page does not change what the desktop window shows. A terminal takes

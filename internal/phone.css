@@ -1,10 +1,10 @@
 /* Phone page: one column on the whole screen, with the desktop app's surface and status colors. */
-:root{--ph-bg:#fff;--ph-chrome:#f0f0f3;--ph-raised:#fff;--ph-field:#ececf1;--ph-line:#e6e6eb;--ph-fg:#1b1b20;--ph-muted:#676773;--ph-accent:#2452df;--ph-on-accent:#fff;--ph-done:#15803d;--ph-terminal:#fff}
-html.dark{--ph-bg:#1b1b1f;--ph-chrome:#121214;--ph-raised:#27272d;--ph-field:#27272e;--ph-line:#2a2a30;--ph-fg:#ececf1;--ph-muted:#9a9aa6;--ph-accent:#8aa7ff;--ph-on-accent:#0f0f12;--ph-done:#4ade80;--ph-terminal:#000}
+:root{--ph-bg:#fff;--ph-chrome:#f0f0f3;--ph-raised:#fff;--ph-field:#ececf1;--ph-line:#e6e6eb;--ph-fg:#1b1b20;--ph-muted:#676773;--ph-accent:#2452df;--ph-done:#15803d;--ph-base:#b45309;--ph-worktree:#7c3aed;--ph-terminal:#fff}
+html.dark{--ph-bg:#1b1b1f;--ph-chrome:#121214;--ph-raised:#27272d;--ph-field:#27272e;--ph-line:#2a2a30;--ph-fg:#ececf1;--ph-muted:#9a9aa6;--ph-accent:#8aa7ff;--ph-done:#4ade80;--ph-base:#fbbf24;--ph-worktree:#c4b5fd;--ph-terminal:#000}
 html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;background:var(--ph-chrome)}
 .ph-root{position:fixed;inset:0 0 auto;height:100dvh;display:flex;flex-direction:column;background:var(--ph-chrome);color:var(--ph-fg);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
 .ph-root button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;touch-action:manipulation}
-.ph-root button:focus-visible,.ph-root textarea:focus-visible{outline:2px solid var(--ph-accent);outline-offset:-2px}
+.ph-root button:focus-visible{outline:2px solid var(--ph-accent);outline-offset:-2px}
 .ph-root .material-icons-round{font-size:22px;line-height:1}
 .ph-root [hidden]{display:none!important}
 
@@ -15,24 +15,31 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-heading h1{margin:0;font-size:17px;font-weight:600;line-height:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ph-heading p{margin:0;font-size:12px;line-height:16px;color:var(--ph-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ph-heading p:empty{display:none}
-.ph-root[data-view=list] :is(.ph-bar>.ph-icon,.ph-tabs,.ph-screen,.ph-note,.ph-keys,.ph-compose){display:none}
+.ph-root[data-view=list] :is(.ph-bar>.ph-icon,.ph-tabs,.ph-screen,.ph-note,.ph-keys){display:none}
 .ph-root[data-view=list] .ph-heading{padding-left:12px}
 .ph-root[data-view=panel] .ph-list{display:none}
 
-/* Threads: one card each, the status as a colored dot and a word. */
+/* Threads: cards as in the desktop sidebar. A tall condensed number in the status color, the description on up to
+   two lines, then the project and branch and the status icon. */
 .ph-list{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px;padding:12px max(12px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
-.ph-card{display:flex;align-items:center;gap:12px;min-height:64px;padding:12px 8px 12px 14px;border-radius:12px;background:var(--ph-raised)!important;text-align:left;box-shadow:0 1px 2px rgb(16 16 24 / 7%)}
+.ph-card{--ph-status:var(--ph-muted);display:grid;grid-template-columns:auto minmax(0,1fr) auto;grid-template-rows:1fr auto;grid-template-areas:"number title title" "number meta icon";gap:4px 12px;align-items:center;min-height:72px;padding:10px 12px 10px 14px;border-radius:12px;background:var(--ph-raised)!important;text-align:left;box-shadow:0 1px 2px rgb(16 16 24 / 7%)}
 .ph-card:active{background:var(--ph-field)!important}
-.ph-dot{width:10px;height:10px;flex-shrink:0;border-radius:50%;background:var(--ph-line)}
-[data-status=working]>.ph-dot{background:var(--ph-accent)}
-[data-status=done]>.ph-dot{background:var(--ph-done)}
-.ph-card-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
-.ph-card-text strong{font-weight:550;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
-.ph-card-text small{font-size:12.5px;color:var(--ph-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ph-card-meta{display:flex;align-items:center;gap:2px;flex-shrink:0;color:var(--ph-muted)}
-.ph-status{font-size:12px;font-weight:600}
-[data-status=working] .ph-status{color:var(--ph-accent)}
-[data-status=done] .ph-status{color:var(--ph-done)}
+.ph-card[data-status=working]{--ph-status:var(--ph-accent)}
+.ph-card[data-status=done]{--ph-status:var(--ph-done)}
+.ph-card-number{grid-area:number;align-self:stretch;width:24px;margin-left:-4px;color:var(--ph-status);font-size:92px;font-weight:300;line-height:66px;text-align:center;transform:scaleX(.6)}
+.ph-card>strong{grid-area:title;align-self:start;font-size:16px;font-weight:450;line-height:21px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.ph-card>strong:empty{display:none}
+.ph-card-meta{grid-area:meta;display:flex;align-items:baseline;min-width:0;font-size:13px;line-height:18px}
+.ph-card-project,.ph-card-branch{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ph-card-project{flex:none;max-width:60%;font-weight:600}
+.ph-card-branch{min-width:0;color:var(--ph-muted);font:12.5px/18px ui-monospace,SFMono-Regular,Menlo,monospace}
+.ph-card-project+.ph-card-branch::before{content:"/"/"";margin:0 5px;color:var(--ph-muted);opacity:.7}
+.ph-card[data-kind=base] .ph-card-branch{color:var(--ph-base)}
+.ph-card[data-kind=worktree] .ph-card-branch{color:var(--ph-worktree)}
+.ph-card>.material-icons-round{grid-area:icon;font-size:20px;color:var(--ph-status)}
+.ph-card[data-status=working]>.material-icons-round{animation:ph-working 1.2s linear infinite}
+@keyframes ph-working{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.ph-card>.material-icons-round{animation:none!important}}
 .ph-empty{margin:auto;max-width:30ch;text-align:center;color:var(--ph-muted)}
 .ph-empty h2{margin:0 0 6px;font-size:17px;font-weight:600;color:var(--ph-fg)}
 .ph-empty p{margin:0;font-size:14px}
@@ -50,13 +57,11 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-terminal{position:absolute;inset:0;overflow:hidden}
 /* The screen shows the terminal's own surface at its edges, as on the desktop. */
 .ph-terminal .xterm,.ph-terminal .xterm-viewport{background:transparent!important}
-.ph-root[data-terminal=false] .ph-screen,.ph-root[data-terminal=true] .ph-note,.ph-root[data-terminal=false] :is(.ph-keys,.ph-compose){display:none}
+.ph-terminal:not([data-connection=""])[data-connection]::after{content:attr(data-connection);position:absolute;z-index:10;top:8px;left:50%;transform:translateX(-50%);padding:4px 12px;border-radius:12px;background:var(--ph-raised);color:var(--ph-muted);font-size:12px;white-space:nowrap;pointer-events:none}
+.ph-root[data-terminal=false] .ph-screen,.ph-root[data-terminal=true] .ph-note,.ph-root[data-terminal=false] .ph-keys{display:none}
 .ph-note{flex:1;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--ph-muted)}
 
-/* Keys a phone keyboard lacks, then the message field. */
-.ph-keys{display:flex;gap:6px;flex-shrink:0;overflow-x:auto;padding:6px max(8px,env(safe-area-inset-right)) 0 max(8px,env(safe-area-inset-left));scrollbar-width:none}
+/* Keys a phone keyboard lacks; typing goes into the terminal itself. */
+.ph-keys{display:flex;gap:6px;flex-shrink:0;overflow-x:auto;padding:6px max(8px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));scrollbar-width:none}
 .ph-key{flex-shrink:0;min-width:44px;height:38px;padding:0 10px;border-radius:9px;background:var(--ph-raised)!important;font:500 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace!important;box-shadow:0 1px 2px rgb(16 16 24 / 7%)}
 .ph-key:active{background:var(--ph-field)!important}
-.ph-compose{display:flex;align-items:flex-end;gap:8px;flex-shrink:0;margin:0;padding:8px max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
-.ph-compose textarea{flex:1;min-width:0;min-height:44px;max-height:132px;box-sizing:border-box;padding:11px 14px;border:0;border-radius:22px;background:var(--ph-raised);color:var(--ph-fg);font-size:16px;line-height:22px;font-family:inherit;resize:none;caret-color:var(--ph-accent)}
-.ph-send{width:44px;height:44px;flex-shrink:0;display:inline-flex;align-items:center;justify-content:center;border-radius:50%;background:var(--ph-accent)!important;color:var(--ph-on-accent)!important}

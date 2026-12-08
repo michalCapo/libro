@@ -54,7 +54,7 @@ Focus a text field, then press Caps Lock or click the shared microphone in the s
 
 ## Phone
 
-Phones that open Libro's address get the phone page (`/m`). It lists open threads with panels and their agent status, and opens one panel at a time on the whole screen. Below a terminal are the keys a phone keyboard lacks and a message field that pastes its text and presses Enter. The phone page only reads the workspace and attaches to running terminals; it never switches, opens or closes anything in the desktop window. A terminal shown on both takes the size of the device that typed or resized last, and returns to the remaining device's size when the phone leaves it. Browser and other non-terminal panels say they open in the desktop app.
+Phones that open Libro's address get the phone page (`/m`). It lists open threads with panels as cards like the desktop sidebar, with their agent status, and opens one panel at a time on the whole screen. A tap on a terminal opens the phone keyboard for typing into it, and a drag scrolls it; below it are the keys a phone keyboard lacks. The phone page only reads the workspace and attaches to running terminals; it never switches, opens or closes anything in the desktop window. A terminal shown on both takes the size of the device that typed or resized last, and returns to the remaining device's size when the phone leaves it. Browser and other non-terminal panels say they open in the desktop app.
 
 ## Files and editor
 

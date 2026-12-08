@@ -1,6 +1,7 @@
 package libro
 
 import (
+	"cmp"
 	"embed"
 	"net/http"
 	"strings"
@@ -27,7 +28,9 @@ type phonePanel struct {
 type phoneThread struct {
 	ID      string       `json:"id"`
 	Title   string       `json:"title"`
-	Context string       `json:"context,omitempty"`
+	Project string       `json:"project,omitempty"`
+	Branch  string       `json:"branch,omitempty"`
+	Kind    string       `json:"kind,omitempty"` // base, worktree or thread, as the desktop's cards
 	Panels  []phonePanel `json:"panels"`
 }
 
@@ -45,6 +48,8 @@ func registerPhone(app *r.App) {
 		)
 	})
 	registerWorkspaceAction(app, "phone.list", func(_ *r.Context, _ sessionInput) (r.Result, error) {
+		// Branches change in terminals too; the refresh reads them in the background, as for the desktop sidebar.
+		requestProjectGitRefresh()
 		return clientScript("if(window.libroPhone)libroPhone.update(props[0]);", phoneThreads(sm.Get(backendSessionID()))), nil
 	})
 }
@@ -87,7 +92,7 @@ func phoneThreads(state *AppState) []phoneThread {
 	threads := []phoneThread{}
 	for _, ws := range open {
 		item := phoneThread{ID: ws.id, Panels: []phonePanel{}}
-		item.Title, item.Context = phoneThreadLabel(state, ws.id, ws.apps)
+		phoneThreadLabel(state, &item, ws.apps)
 		for _, app := range ws.apps {
 			panel := phonePanel{ID: app.ID, Name: workspaceAppName(app), Kind: "other"}
 			// Managed child agents run without a saved command, so the running PTY decides.
@@ -116,32 +121,47 @@ func phoneThreads(state *AppState) []phoneThread {
 	return threads
 }
 
-// phoneThreadLabel returns the thread's description, or its name, and the project
-// and branch it belongs to.
+// phoneThreadLabel sets the thread's description, or its name, and the project,
+// branch and kind its card shows, as the desktop sidebar does. A card without a
+// description goes by its branch.
 // apps is a copy of the workspace's panels, which terminal goroutines may change.
-func phoneThreadLabel(state *AppState, id string, apps []Application) (title, context string) {
-	if id == "" {
-		return "General", ""
+func phoneThreadLabel(state *AppState, item *phoneThread, apps []Application) {
+	if item.ID == "" {
+		item.Title = "General"
+		return
 	}
-	if thread := state.thread(id); thread != nil {
-		return thread.Name, thread.Project
+	if thread := state.thread(item.ID); thread != nil {
+		item.Title, item.Project, item.Kind = thread.Name, cmp.Or(thread.Project, "general"), "thread"
+		for _, project := range state.Projects {
+			if project.Name == thread.Project && !project.Virtual {
+				item.Project = project.displayName()
+			}
+		}
+		return
 	}
 	for _, project := range state.Projects {
-		if project.Name != id {
+		if project.Name != item.ID {
 			continue
 		}
 		// As workspaceTitle: an empty checkout shows no description left by an earlier agent.
 		if primaryAgentID(apps) != "" || threadDescriptionSession(applicationPath(project.Path)) == handDescription {
-			title = worktreeTitle(project.Path)
+			item.Title = worktreeTitle(project.Path)
 		}
-		context = project.displayName()
-		if project.Virtual {
-			context = project.ParentProject + " · " + strings.TrimPrefix(project.Name, project.ParentProject+"/")
+		item.Project = project.displayName()
+		switch {
+		case project.Virtual:
+			item.Kind = "worktree"
+			item.Branch = strings.TrimPrefix(project.Name, project.ParentProject+"/")
+			for _, parent := range state.Projects {
+				if parent.Name == project.ParentProject {
+					item.Project = parent.displayName()
+				}
+			}
+		case project.IsGitRepo && GitAvailable():
+			item.Kind = "base"
+			item.Branch = cachedProjectGitInfo(project.Path).Current
 		}
-		if title == "" {
-			title, context = context, ""
-		}
-		return title, context
+		return
 	}
-	return id, ""
+	item.Title = item.ID
 }
