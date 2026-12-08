@@ -47,13 +47,13 @@ const calls = [];
 const location = {hash:%q};
 const window = {__libroActiveProject:%q};
 const history = {replaceState(){}};
-const document = {};
+const document = {getElementById:()=>null};
 function addEventListener(){}
 function setTimeout(fn){fn();}
 const __ws = {connected:()=>true, call:(name,input)=>calls.push([name,input])};
 `, tc.hash, tc.active) + initHashJS("test-session") + fmt.Sprintf(`
 const expected = %q;
-assert.deepEqual(calls, expected ? [['project.switch', {sid:'test-session',name:expected}]] : []);
+assert.deepEqual(calls, expected ? [['project.switch', {sid:'test-session',name:expected,rendered:false}]] : []);
 `, tc.want)
 			if out, err := exec.Command(node, "-e", script).CombinedOutput(); err != nil {
 				t.Fatalf("initial navigation failed: %v\n%s", err, out)

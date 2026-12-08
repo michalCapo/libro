@@ -2338,11 +2338,11 @@ func projectDialogJS(sid string) string {
 		var item=filtered[selectedIdx];
 		closePopup();
 		if(item.kind==='worktree'){
-			if(window.libroWorkspace)libroWorkspace.openWorktree(item.name,item.path,item.branch);else __ws.call('worktree.switch',{sid:'%s',project:item.name,path:item.path,branch:item.branch});
+			if(window.libroWorkspace)libroWorkspace.openWorktree(item.name,item.path,item.branch);else __ws.call('worktree.switch',{sid:'%s',project:item.name,path:item.path,branch:item.branch,rendered:!!document.getElementById('project-main-'+item.name+'/'+item.branch)});
 		}else{
 			history.replaceState(null,'','#'+item.name);
 			// The workspace reopens a project whose row hid after its thread was removed.
-			if(window.libroWorkspace)libroWorkspace.openProject(item.name);else __ws.call('project.switch',{sid:'%s',name:item.name});
+			if(window.libroWorkspace)libroWorkspace.openProject(item.name);else __ws.call('project.switch',{sid:'%s',name:item.name,rendered:!!document.getElementById('project-main-'+item.name)});
 		}
 	}
 
@@ -2692,7 +2692,7 @@ func moveProjectPopupJS(sid string) string {
 		if(filtered.length===0)return;
 		var item=filtered[selectedIdx];
 		closePopup();
-		__ws.call('app.move.to.project',{sid:'%s',target:targetName(item),kind:item.kind,project:item.name,path:item.path,branch:item.branch});
+		__ws.call('app.move.to.project',{sid:'%s',target:targetName(item),kind:item.kind,project:item.name,path:item.path,branch:item.branch,rendered:!!document.getElementById('project-main-'+targetName(item))});
 	}
 
 	function openPopup(){
@@ -2961,7 +2961,7 @@ addEventListener('beforeunload',function(){window.__libroLeaving=true;});
 	var proj=hash||window.__libroActiveProject||'';
 	if(proj){
 		// Restoring is not a visit, so it shows the skeleton on a slow reply without marking Done agents as seen.
-		setTimeout(function(){if(__ws.call('project.switch',{sid:'%[1]s',name:proj})&&window.libroWorkspace)libroWorkspace.beginOpening(proj);},100);
+		setTimeout(function(){if(__ws.call('project.switch',{sid:'%[1]s',name:proj,rendered:!!document.getElementById('project-main-'+proj)})&&window.libroWorkspace)libroWorkspace.beginOpening(proj);},100);
 	}
 	if(proj&&!hash){history.replaceState(null,'','#'+proj);}
 	document.title=proj?proj+' \u2014 Libro':'Libro';

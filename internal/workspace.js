@@ -73,6 +73,9 @@
   const call = (action, data = {}) => {
     if (action === 'project.switch') { acknowledgeProjectActivity(data.name); if (leftProject && data.name === leftProject) leaveProject(''); }
     if (action === 'worktree.switch') acknowledgeProjectActivity(data.project + '/' + data.branch);
+    // The server cannot tell which workspaces this page holds when another page shares the session.
+    const target = action === 'project.switch' ? data.name : action === 'worktree.switch' ? data.project + '/' + data.branch : undefined;
+    if (target !== undefined) data = {...data, rendered:!!document.getElementById('project-main-' + target)};
     const sent = __ws.call(action, {sid, ...data});
     if (sent) {
       if (action === 'project.switch') beginSwitch(data.name);

@@ -1032,6 +1032,29 @@ func (sm *StateManager) MoveSharedProjectApps(sessionID, target string) []Applic
 	return moved
 }
 
+// NoteProjectRendered records whether the calling page holds a project's DOM div.
+// Every page load resets the record, so another page (a phone, for example) would
+// otherwise make this one get a second copy of a workspace, or none at all.
+func (sm *StateManager) NoteProjectRendered(sessionID, projectName string, rendered *bool) {
+	if rendered == nil {
+		return
+	}
+	sm.mu.Lock()
+	defer sm.mu.Unlock()
+	s := sm.states[sessionID]
+	if s == nil {
+		return
+	}
+	if !*rendered {
+		delete(s.renderedProjects, projectName)
+		return
+	}
+	if s.renderedProjects == nil {
+		s.renderedProjects = make(map[string]bool)
+	}
+	s.renderedProjects[projectName] = true
+}
+
 // IsProjectRendered checks if a project's DOM div has been created.
 // If not yet rendered, it marks it as rendered and returns false.
 func (sm *StateManager) IsProjectRendered(sessionID, projectName string) bool {

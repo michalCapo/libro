@@ -76,8 +76,10 @@ type actionAppMoveToProjectInput struct {
 	Kind    string `json:"kind"`
 	Path    string `json:"path"`
 	Project string `json:"project"`
-	SID     string `json:"sid"`
-	Target  string `json:"target"`
+	// Rendered says whether the calling page already holds the target workspace.
+	Rendered *bool  `json:"rendered"`
+	SID      string `json:"sid"`
+	Target   string `json:"target"`
 }
 
 type actionAppResizeInput struct {
@@ -144,7 +146,9 @@ type actionProjectSwitchInput struct {
 	AppId      string `json:"appId"`
 	FocusAgent bool   `json:"focusAgent"`
 	Name       string `json:"name"`
-	SID        string `json:"sid"`
+	// Rendered says whether the calling page already holds the workspace.
+	Rendered *bool  `json:"rendered"`
+	SID      string `json:"sid"`
 }
 
 type actionProjectRemoveInput struct {
@@ -169,7 +173,9 @@ type actionWorktreeSwitchInput struct {
 	Branch  string `json:"branch"`
 	Path    string `json:"path"`
 	Project string `json:"project"`
-	SID     string `json:"sid"`
+	// Rendered says whether the calling page already holds the workspace.
+	Rendered *bool  `json:"rendered"`
+	SID      string `json:"sid"`
 }
 
 type actionWorktreeCreateInput struct {

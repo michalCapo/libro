@@ -1121,6 +1121,7 @@ func Run(assets embed.FS, desktop bool) error {
 		sourceProject := prevState.ActiveProject
 		appID := prevState.Apps[prevState.SelectedIndex].ID
 		targetHadApps := projectHasRunningApps(prevState, target)
+		sm.NoteProjectRendered(sid, target, in.Rendered)
 		targetRenderedBefore := sm.IsProjectRendered(sid, target)
 		if sourceProject == target {
 			return focusSelectedAppJS(prevState), nil
@@ -1423,6 +1424,7 @@ func Run(assets embed.FS, desktop bool) error {
 	registerSwitchAction(app, "project.switch", func(_ *r.Context, in actionProjectSwitchInput) (r.Result, error) {
 		sid := inputSID(in.SID)
 		name := in.Name
+		sm.NoteProjectRendered(sid, name, in.Rendered)
 		resp, ok := switchToProjectWithAgent(sid, name, "")
 		if !ok {
 			return r.Result{}.Run(r.Notify("error", "Project not found")), nil
@@ -1553,6 +1555,7 @@ func Run(assets embed.FS, desktop bool) error {
 		prevState := sm.Get(sid)
 		closeDevtoolsJS := closeDevtoolsForAppsJS(prevState.Apps)
 		vtName := parentProject + "/" + branch
+		sm.NoteProjectRendered(sid, vtName, in.Rendered)
 
 		// Add virtual project if it doesn't exist
 		sm.AddVirtualProject(sid, vtName, wtPath, parentProject)
