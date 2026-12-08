@@ -106,7 +106,8 @@ menu beside the thread's title switches to the thread's other terminals and
 changes the terminal text size on the phone only. A tap on the terminal
 opens the phone keyboard for typing into it, and a drag scrolls it. Below the
 terminal are the keys a phone keyboard lacks (Esc, Tab, Shift+Tab, arrows,
-Enter, Ctrl+C, 1–3). The picture key before them sends a picture copied on the
+Enter, Ctrl+C as ^C, 1–3), all on two rows; a phone turned sideways with its
+keyboard open puts them on one row that scrolls. The picture key before them sends a picture copied on the
 phone, or, when none is copied, photos or screenshots chosen from the phone, up
 to eight at once; the browser's Paste command on the terminal sends a copied
 picture too: Libro saves them as PNG files on the

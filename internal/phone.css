@@ -69,12 +69,15 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-note{flex:1;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--ph-muted)}
 
 /* Keys a phone keyboard lacks; typing goes into the terminal itself. */
-.ph-keys{display:flex;gap:6px;flex-shrink:0;overflow-x:auto;padding:6px max(8px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));scrollbar-width:none}
-.ph-key{flex-shrink:0;min-width:44px;height:38px;padding:0 10px;border-radius:9px;background:var(--ph-raised)!important;font:500 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace!important;box-shadow:0 1px 2px rgb(16 16 24 / 7%)}
+.ph-keys{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;flex-shrink:0;padding:6px max(8px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
+.ph-key{min-width:0;height:38px;padding:0 2px;white-space:nowrap;overflow:hidden;border-radius:9px;background:var(--ph-raised)!important;font:500 13px/1 ui-monospace,SFMono-Regular,Menlo,monospace!important;box-shadow:0 1px 2px rgb(16 16 24 / 7%)}
 .ph-key:active{background:var(--ph-field)!important}
 .ph-attach{display:inline-flex;align-items:center;justify-content:center;color:var(--ph-muted)!important}
 .ph-attach:disabled{opacity:.5}
-.ph-toast{position:absolute;left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));bottom:calc(58px + env(safe-area-inset-bottom));padding:8px 12px;border-radius:10px;background:var(--ph-raised);color:var(--ph-fg);font-size:13px;box-shadow:0 2px 8px rgb(16 16 24 / 18%);pointer-events:none}
+.ph-enter{grid-column:span 2}
+.ph-root[data-short=true] .ph-keys{display:flex;overflow-x:auto;scrollbar-width:none}
+.ph-root[data-short=true] .ph-key{flex-shrink:0;min-width:44px;padding:0 10px}
+.ph-toast{position:absolute;left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));padding:8px 12px;border-radius:10px;background:var(--ph-raised);color:var(--ph-fg);font-size:13px;box-shadow:0 2px 8px rgb(16 16 24 / 18%);pointer-events:none}
 .ph-toast:empty,.ph-root[data-view=list] .ph-toast{display:none}
 
 /* New thread: a dashed card below the threads, then the desktop's project picker on the whole screen. */

@@ -12,8 +12,9 @@
   // The card icon as the desktop sidebar shows it: the agent status, otherwise the kind of thread.
   const cardIcon = {working: 'sync', done: 'check_circle_outline', worktree: 'account_tree'};
   const kindIcon = {agent: 'smart_toy', tool: 'build', terminal: 'terminal', other: 'public'};
-  // Keys a phone keyboard lacks, in the order agents need them.
-  const keys = [['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Enter', '\r'], ['Ctrl+C', '\x03'], ['1', '1'], ['2', '2'], ['3', '3']];
+  // Keys a phone keyboard lacks, on two rows after the picture key: Esc, Tab and the
+  // answers 1–3 above, Ctrl+C (^C), the arrows and a wide Enter below.
+  const keys = [['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['1', '1'], ['2', '2'], ['3', '3'], ['^C', '\x03'], ['←', '\x1b[D'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['→', '\x1b[C'], ['Enter', '\r']];
   let threads = props.threads || [];
   let projects = props.projects || [];
   let open = null; // {thread, panel, el}
@@ -68,8 +69,9 @@
   const note = node('div', 'ph-note');
   const keyRow = node('div', 'ph-keys');
   keys.forEach(([label, data]) => {
-    const key = button('ph-key', label === 'Enter' ? 'Enter' : label, label);
+    const key = button('ph-key', label === '^C' ? 'Ctrl+C' : label, label);
     key.dataset.key = data;
+    if (label === 'Enter') key.classList.add('ph-enter');
     keyRow.append(key);
   });
   // A phone cannot paste a picture into a terminal: this key sends pictures from the phone
@@ -355,6 +357,7 @@
   function flash(text, stay) {
     clearTimeout(toastTimer);
     toast.textContent = text;
+    toast.style.bottom = keyRow.offsetHeight + 8 + 'px';
     if (text && !stay) toastTimer = setTimeout(() => { toast.textContent = ''; }, 4000);
   }
   // Phones give full-size JPEG or HEIC photos; the browser decodes them, and agents get a PNG
@@ -503,6 +506,8 @@
   function fitViewport() {
     if (!viewport) return;
     root.style.height = viewport.height + 'px';
+    // A phone turned sideways with its keyboard open keeps the terminal: the keys scroll on one row.
+    root.dataset.short = String(viewport.height < 300);
     root.style.transform = 'translateY(' + viewport.offsetTop + 'px)';
   }
   if (viewport) { viewport.addEventListener('resize', fitViewport); viewport.addEventListener('scroll', fitViewport); fitViewport(); }
