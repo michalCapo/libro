@@ -75,6 +75,8 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-attach{display:inline-flex;align-items:center;justify-content:center;color:var(--ph-muted)!important}
 .ph-attach:disabled{opacity:.5}
 .ph-enter{grid-column:span 2}
+.ph-key>.material-icons-round{display:block;margin:auto;font-size:20px}
+.ph-back-tab>.material-icons-round{transform:scaleX(-1)}
 .ph-root[data-short=true] .ph-keys{display:flex;overflow-x:auto;scrollbar-width:none}
 .ph-root[data-short=true] .ph-key{flex-shrink:0;min-width:44px;padding:0 10px}
 .ph-toast{position:absolute;left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));padding:8px 12px;border-radius:10px;background:var(--ph-raised);color:var(--ph-fg);font-size:13px;box-shadow:0 2px 8px rgb(16 16 24 / 18%);pointer-events:none}

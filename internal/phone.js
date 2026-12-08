@@ -13,8 +13,10 @@
   const cardIcon = {working: 'sync', done: 'check_circle_outline', worktree: 'account_tree'};
   const kindIcon = {agent: 'smart_toy', tool: 'build', terminal: 'terminal', other: 'public'};
   // Keys a phone keyboard lacks, on two rows after the picture key: Esc, Tab and the
-  // answers 1–3 above, Ctrl+C (^C), the arrows and a wide Enter below.
-  const keys = [['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['1', '1'], ['2', '2'], ['3', '3'], ['^C', '\x03'], ['←', '\x1b[D'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['→', '\x1b[C'], ['Enter', '\r']];
+  // answers 1–3 above, Ctrl+C (^C), the arrows and a wide Enter below. A key with an
+  // icon shows it; its name stays for screen readers.
+  const keys = [['Esc', '\x1b', 'Esc'], ['Tab', '\t', '', 'keyboard_tab'], ['Shift+Tab', '\x1b[Z', '', 'keyboard_tab'], ['1', '1', '1'], ['2', '2', '2'], ['3', '3', '3'],
+    ['Ctrl+C', '\x03', '^C'], ['Left', '\x1b[D', '', 'arrow_back'], ['Up', '\x1b[A', '', 'arrow_upward'], ['Down', '\x1b[B', '', 'arrow_downward'], ['Right', '\x1b[C', '', 'arrow_forward'], ['Enter', '\r', '', 'keyboard_return']];
   let threads = props.threads || [];
   let projects = props.projects || [];
   let open = null; // {thread, panel, el}
@@ -68,9 +70,10 @@
   const screen = node('main', 'ph-screen');
   const note = node('div', 'ph-note');
   const keyRow = node('div', 'ph-keys');
-  keys.forEach(([label, data]) => {
-    const key = button('ph-key', label === '^C' ? 'Ctrl+C' : label, label);
+  keys.forEach(([label, data, text, glyph]) => {
+    const key = button('ph-key', label, glyph ? icon(glyph) : text);
     key.dataset.key = data;
+    if (label === 'Shift+Tab') key.classList.add('ph-back-tab');
     if (label === 'Enter') key.classList.add('ph-enter');
     keyRow.append(key);
   });
