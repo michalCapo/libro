@@ -230,6 +230,45 @@ func (sm *StateManager) createProjectWorktree(sid, projectID, branch string) (st
 	return "", fmt.Errorf("project not found")
 }
 
+// noticeError is an error whose text the user reads as it is.
+type noticeError string
+
+func (e noticeError) Error() string { return string(e) }
+
+// newThreadWorkspace makes a new thread and returns its workspace: an own
+// worktree of a Git project, or a thread without a folder when projectID is empty.
+// Its errors are messages for the user.
+func newThreadWorkspace(sid, projectID, name, agentID string) (string, error) {
+	state := sm.Get(sid)
+	restoreWorktreeProject(sm, sid, projectID)
+	project, path := threadProjectContext(state, projectID)
+	if projectID != "" && state.thread(projectID) == nil && project == "" {
+		return "", noticeError("Project not found")
+	}
+	if project != "" {
+		workspace, err := sm.createProjectWorktree(sid, projectID, "")
+		if err != nil {
+			return "", noticeError("Could not create project thread: " + err.Error())
+		}
+		return workspace, nil
+	}
+	var random [16]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return "", noticeError("Could not create thread")
+	}
+	thread := Thread{ID: "thread:" + hex.EncodeToString(random[:]), Name: name, Project: project, Path: path, AgentID: agentID}
+	// Project threads live only in the current session.
+	if thread.Project == "" {
+		if _, err := db.Exec("INSERT INTO threads (id, name, agent_id) VALUES (?, ?, ?)", thread.ID, thread.Name, thread.AgentID); err != nil {
+			return "", noticeError("Could not save thread")
+		}
+	}
+	sm.mu.Lock()
+	sm.states[sid].Threads = append(sm.states[sid].Threads, thread)
+	sm.mu.Unlock()
+	return thread.ID, nil
+}
+
 func registerThreadActions(app *r.App, switchWorkspace func(string, string, string) (r.Result, bool)) {
 	registerSwitchAction(app, "thread.create", func(_ *r.Context, in actionThreadCreateInput) (r.Result, error) {
 		sid := inputSID(in.SID)
@@ -245,36 +284,11 @@ func registerThreadActions(app *r.App, switchWorkspace func(string, string, stri
 		if agentID != "" && !enabledAgentPlugin(agentID) {
 			return r.Result{}.Run(r.Notify("error", "This agent is not available")), nil
 		}
-		state := sm.Get(sid)
-		projectID := in.Project
-		restoreWorktreeProject(sm, sid, projectID)
-		project, path := threadProjectContext(state, projectID)
-		if projectID != "" && state.thread(projectID) == nil && project == "" {
-			return r.Result{}.Run(r.Notify("error", "Project not found")), nil
+		workspace, err := newThreadWorkspace(sid, in.Project, name, agentID)
+		if err != nil {
+			return r.Result{}.Run(r.Notify("error", err.Error())), nil //nolint:nilerr // the error is shown to the user
 		}
-		if project != "" {
-			workspace, err := sm.createProjectWorktree(sid, projectID, "")
-			if err != nil {
-				return r.Result{}.Run(r.Notify("error", "Could not create project thread: "+err.Error())), nil //nolint:nilerr // the error is shown to the user
-			}
-			response, _ := switchWorkspace(sid, workspace, agentID)
-			return response, nil
-		}
-		var random [16]byte
-		if _, err := rand.Read(random[:]); err != nil {
-			return r.Result{}.Run(r.Notify("error", "Could not create thread")), nil //nolint:nilerr // the error is shown to the user
-		}
-		thread := Thread{ID: "thread:" + hex.EncodeToString(random[:]), Name: name, Project: project, Path: path, AgentID: agentID}
-		// Project threads live only in the current session.
-		if thread.Project == "" {
-			if _, err := db.Exec("INSERT INTO threads (id, name, agent_id) VALUES (?, ?, ?)", thread.ID, thread.Name, thread.AgentID); err != nil {
-				return r.Result{}.Run(r.Notify("error", "Could not save thread")), nil //nolint:nilerr // the error is shown to the user
-			}
-		}
-		sm.mu.Lock()
-		sm.states[sid].Threads = append(sm.states[sid].Threads, thread)
-		sm.mu.Unlock()
-		response, _ := switchWorkspace(sid, thread.ID, agentID)
+		response, _ := switchWorkspace(sid, workspace, agentID)
 		return response, nil
 	})
 	registerWorkspaceAction(app, "thread.rename", func(_ *r.Context, in actionThreadRenameInput) (r.Result, error) {

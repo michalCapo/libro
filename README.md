@@ -101,14 +101,19 @@ makes Libro available on an Android phone:
 
 A phone opens Libro's phone page (`/m`). It lists the threads that have open
 panels as cards like the desktop sidebar: number, description, project and
-branch, and the agent status. A thread opens its agent on the whole screen; the
-tabs above it switch to the thread's other terminals. A tap on the terminal
+branch, and the agent status. A thread opens its agent on the whole screen. The
+menu beside the thread's title switches to the thread's other terminals and
+changes the terminal text size on the phone only. A tap on the terminal
 opens the phone keyboard for typing into it, and a drag scrolls it. Below the
 terminal are the keys a phone keyboard lacks (Esc, Tab, Shift+Tab, arrows,
 Enter, Ctrl+C, 1–3).
-The text size buttons in the top bar change the terminal text on the phone only.
 
-The phone page does not change what the desktop window shows. A terminal takes
+**New thread** below the list asks for the project, as on the desktop: a
+general thread without a folder, an own worktree of a Git project, or the
+project folder. The new thread starts the default agent and opens on the
+phone; the desktop lists it, but stays on its current thread.
+
+The phone page does not switch what the desktop window shows. A terminal takes
 the size of the device that typed in it last, and returns to the desktop size
 when the phone leaves it. Browser and other panels need the desktop app. Anyone with the token can
 run commands on the computer, so keep it private. Do not use `--public`: a

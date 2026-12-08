@@ -3,7 +3,10 @@ package libro
 import (
 	"cmp"
 	"embed"
+	"log"
 	"net/http"
+	"os/exec"
+	"slices"
 	"strings"
 
 	r "github.com/michalCapo/g-sui/ui"
@@ -34,6 +37,21 @@ type phoneThread struct {
 	Panels  []phonePanel `json:"panels"`
 }
 
+// phoneProject is a project the new thread picker offers, as the desktop's picker does.
+type phoneProject struct {
+	Name   string `json:"name"`
+	Label  string `json:"label"`
+	Git    bool   `json:"git,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Recent bool   `json:"recent,omitempty"`
+}
+
+type phoneThreadInput struct {
+	SID     string `json:"sid"`
+	Project string `json:"project"`
+	Folder  bool   `json:"folder"`
+}
+
 func registerPhone(app *r.App) {
 	script, _ := phoneAssets.ReadFile("phone.js")
 	css, _ := phoneAssets.ReadFile("phone.css")
@@ -43,15 +61,171 @@ func registerPhone(app *r.App) {
 		defer backendActionMu.Unlock()
 		sid := backendSessionID()
 		return r.Div("").Render(
-			r.Widget("phone", map[string]any{"sid": sid, "css": string(css), "threads": phoneThreads(sm.Get(sid))}, "ph-root").ID("libro-phone"),
+			r.Widget("phone", map[string]any{"sid": sid, "css": string(css), "threads": phoneThreads(sm.Get(sid)), "projects": phoneProjects(sm.Get(sid))}, "ph-root").ID("libro-phone"),
 			r.Div("hidden").ID(ActionEffectsID).Attr("aria-hidden", "true"),
 		)
 	})
 	registerWorkspaceAction(app, "phone.list", func(_ *r.Context, _ sessionInput) (r.Result, error) {
 		// Branches change in terminals too; the refresh reads them in the background, as for the desktop sidebar.
 		requestProjectGitRefresh()
-		return clientScript("if(window.libroPhone)libroPhone.update(props[0]);", phoneThreads(sm.Get(backendSessionID()))), nil
+		state := sm.Get(backendSessionID())
+		return clientScript("if(window.libroPhone)libroPhone.update(props[0],props[1]);", phoneThreads(state), phoneProjects(state)), nil
 	})
+	registerWorkspaceAction(app, "phone.thread.create", func(_ *r.Context, in phoneThreadInput) (r.Result, error) {
+		sid := backendSessionID()
+		workspace, desktop, err := phoneNewThread(sid, in.Project, in.Folder)
+		if err != nil {
+			return clientScript("if(window.libroPhone)libroPhone.failed(props[0]);", err.Error()), nil //nolint:nilerr // the error is shown on the phone
+		}
+		state := sm.Get(sid)
+		// The desktop lists the new thread and holds its panel, but stays where it is.
+		if err := app.Broadcast(r.Merge(desktop, projectsJS(state))); err != nil {
+			log.Printf("libro: phone thread update: %v", err)
+		}
+		return clientScript("if(window.libroPhone)libroPhone.created(props[0],props[1],props[2]);", phoneThreads(state), phoneProjects(state), workspace), nil
+	})
+}
+
+// phoneNewThread makes a thread as the desktop's new thread picker does, an own
+// worktree, the project folder or a thread without a folder, and starts an agent
+// in it. Unlike the desktop, it does not switch the desktop to the thread.
+func phoneNewThread(sid, projectID string, folder bool) (string, r.Result, error) {
+	state := sm.Get(sid)
+	if folder && projectID != "" {
+		if !slices.ContainsFunc(state.Projects, func(p Project) bool { return p.Name == projectID && !p.Virtual }) {
+			return "", r.Result{}, noticeError("Project not found")
+		}
+		// A project folder with an agent opens it, whichever agent it is.
+		sm.mu.Lock()
+		agent := primaryAgentID(state.workspaceApps(projectID)) != ""
+		if agent {
+			delete(state.closedWorkspaces, projectID)
+		}
+		sm.mu.Unlock()
+		if agent {
+			return projectID, r.Result{}, nil
+		}
+	}
+	plugin := phoneAgent()
+	if plugin == nil {
+		return "", r.Result{}, noticeError("Enable an agent in the desktop app's settings first.")
+	}
+	command := agentCommand(*plugin)
+	if _, err := exec.LookPath(extractBaseCmd(command)); err != nil {
+		return "", r.Result{}, noticeError(plugin.Name + " is not installed.")
+	}
+	workspace := projectID
+	if !folder || projectID == "" {
+		var err error
+		if workspace, err = newThreadWorkspace(sid, projectID, "New thread", plugin.ID); err != nil {
+			return "", r.Result{}, err
+		}
+	}
+	desktop, err := startWorkspaceAgent(sid, workspace, *plugin, command)
+	return workspace, desktop, err
+}
+
+// phoneAgent is the agent new threads start with: the default one, otherwise the first enabled agent.
+func phoneAgent() *Plugin {
+	agents := slices.DeleteFunc(plugins(), func(plugin Plugin) bool {
+		return plugin.Disabled || plugin.Removed || plugin.Dock != "center" || plugin.Type != AppTypeTerminal
+	})
+	if len(agents) == 0 {
+		return nil
+	}
+	id := defaultThreadAgent()
+	index := max(0, slices.IndexFunc(agents, func(plugin Plugin) bool { return plugin.ID == id }))
+	return &agents[index]
+}
+
+// startWorkspaceAgent starts an agent in a workspace without switching the
+// desktop to it, and returns what the desktop shows of the new panel. A
+// workspace that has an agent keeps it.
+func startWorkspaceAgent(sid, workspace string, plugin Plugin, command string) (r.Result, error) {
+	state := sm.Get(sid)
+	_, path := threadProjectContext(state, workspace)
+	if path == "" {
+		path = generalDir()
+	}
+	width := DBDefaultPanelWidth()
+	id := sm.NextAppID()
+	panel := Application{ID: id, TerminalID: id, Type: AppTypeTerminal, PluginID: plugin.ID, Dock: "center", Command: strings.ReplaceAll(command, "__dir__", path), Name: plugin.Name, Width: width, Writable: true}
+	sm.mu.Lock()
+	apps := &state.Apps
+	if workspace != state.ActiveProject {
+		if state.snapshots == nil {
+			state.snapshots = map[string]*projectSnapshot{}
+		}
+		if state.snapshots[workspace] == nil {
+			state.snapshots[workspace] = &projectSnapshot{}
+		}
+		apps = &state.snapshots[workspace].Apps
+	}
+	delete(state.closedWorkspaces, workspace)
+	if primaryAgentID(*apps) != "" {
+		sm.mu.Unlock()
+		return r.Result{}, nil
+	}
+	index := len(*apps)
+	*apps = append(*apps, panel)
+	sm.mu.Unlock()
+	sm.scheduleLayoutSave(sid)
+	// A new agent in a project checkout or worktree starts a fresh conversation, as on the desktop.
+	if state.thread(workspace) == nil {
+		_ = clearAgentTitle(path)
+	}
+	hydrateApp(sid, id, false)
+	panel, _, _, found := sm.workspaceApp(sid, id)
+	if !found || !panel.TerminalReady {
+		// A workspace left without panels is not open.
+		sm.mu.Lock()
+		if snapshot := state.snapshots[workspace]; snapshot != nil && len(snapshot.Apps) == 0 && workspace != state.ActiveProject {
+			delete(state.snapshots, workspace)
+		}
+		sm.mu.Unlock()
+		return r.Result{}, noticeError("Could not start " + plugin.Name + ".")
+	}
+	// A desktop that already shows the workspace gets the panel; one that does not renders it when it opens the workspace.
+	desktop := insertAppJS(renderAppFrame(panel, index, false, sid), false, workspace)
+	// The first panel of the desktop's open workspace is its selected one.
+	if workspace == state.ActiveProject && index == 0 {
+		desktop = desktop.Add(navigateJS(state, sid))
+	}
+	return desktop, nil
+}
+
+// phoneProjects lists the projects for the new thread picker. As on the
+// desktop, recent ones are open or hold an open thread, and the desktop's
+// current project leads.
+func phoneProjects(state *AppState) []phoneProject {
+	sm.mu.RLock()
+	open := workspacesWithPanels(state)
+	open = append(open, state.ActiveProject)
+	projects := slices.DeleteFunc(slices.Clone(state.Projects), func(p Project) bool { return p.Virtual })
+	sm.mu.RUnlock()
+	current := state.parentProjectScope(state.ActiveProject)
+	recent := map[string]bool{}
+	for _, workspace := range open {
+		recent[state.parentProjectScope(workspace)] = true
+	}
+	items := []phoneProject{}
+	for _, p := range projects {
+		item := phoneProject{Name: p.Name, Label: p.displayName(), Git: p.IsGitRepo && GitAvailable(), Recent: recent[p.Name]}
+		if item.Git {
+			item.Branch = cachedProjectGitInfo(p.Path).Current
+		}
+		items = append(items, item)
+	}
+	slices.SortStableFunc(items, func(a, b phoneProject) int {
+		switch current {
+		case a.Name:
+			return -1
+		case b.Name:
+			return 1
+		}
+		return 0
+	})
+	return items
 }
 
 // phoneRedirect sends phones that open Libro's address to the phone page.

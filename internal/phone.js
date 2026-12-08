@@ -15,6 +15,7 @@
   // Keys a phone keyboard lacks, in the order agents need them.
   const keys = [['Esc', '\x1b'], ['Tab', '\t'], ['⇧Tab', '\x1b[Z'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'], ['Enter', '\r'], ['Ctrl+C', '\x03'], ['1', '1'], ['2', '2'], ['3', '3']];
   let threads = props.threads || [];
+  let projects = props.projects || [];
   let open = null; // {thread, panel, el}
   let shown = JSON.stringify(threads);
   let fontSize = 12;
@@ -44,11 +45,24 @@
   const title = node('h1', '', 'Libro');
   const subtitle = node('p');
   heading.append(title, subtitle);
+  const more = button('ph-icon', 'Panels and text size', icon('more_vert'));
+  more.setAttribute('aria-haspopup', 'true');
+  more.setAttribute('aria-expanded', 'false');
+  bar.append(back, heading, more);
+  // The thread's panels and the text size sit in a menu, so the terminal keeps the screen.
+  const menuLayer = node('div', 'ph-menu-layer');
+  menuLayer.hidden = true;
+  const menu = node('div', 'ph-menu');
+  menu.setAttribute('role', 'menu');
+  menu.setAttribute('aria-label', 'Panels and text size');
+  const tabs = node('div', 'ph-menu-panels');
+  const sizeRow = node('div', 'ph-menu-size');
   const smaller = button('ph-icon', 'Smaller text', icon('text_decrease'));
+  const sizeValue = node('span', 'ph-menu-size-value');
   const larger = button('ph-icon', 'Larger text', icon('text_increase'));
-  bar.append(back, heading, smaller, larger);
-  const tabs = node('nav', 'ph-tabs');
-  tabs.setAttribute('aria-label', 'Panels');
+  sizeRow.append(node('span', '', 'Text size'), smaller, sizeValue, larger);
+  menu.append(tabs, sizeRow);
+  menuLayer.append(menu);
   const list = node('main', 'ph-list');
   const screen = node('main', 'ph-screen');
   const note = node('div', 'ph-note');
@@ -58,7 +72,39 @@
     key.dataset.key = data;
     keyRow.append(key);
   });
-  root.append(bar, tabs, list, screen, note, keyRow);
+  root.append(bar, list, screen, note, keyRow, menuLayer);
+
+  // New thread: the desktop's project picker, on the whole screen.
+  const picker = node('div', 'ph-picker');
+  picker.setAttribute('role', 'dialog');
+  picker.setAttribute('aria-label', 'New thread');
+  picker.hidden = true;
+  const searchBar = node('div', 'ph-search');
+  const search = node('input');
+  search.type = 'search';
+  search.placeholder = 'Which project?';
+  search.setAttribute('aria-label', 'Which project?');
+  search.autocomplete = 'off';
+  const dismiss = button('ph-icon', 'Close', icon('close'));
+  searchBar.append(icon('search'), search, dismiss);
+  const choice = node('div', 'ph-choice');
+  choice.setAttribute('role', 'radiogroup');
+  choice.setAttribute('aria-label', 'Where the thread works');
+  const [worktree] = ['Own worktree', 'Project folder'].map((label, index) => {
+    const input = node('input');
+    input.type = 'radio';
+    input.name = 'ph-place';
+    input.checked = !index;
+    const item = node('label');
+    item.append(input, node('span', '', label));
+    choice.append(item);
+    return input;
+  });
+  const options = node('div', 'ph-options');
+  const pickerStatus = node('p', 'ph-picker-status');
+  pickerStatus.setAttribute('role', 'status');
+  picker.append(searchBar, choice, pickerStatus, options);
+  root.append(picker);
 
   function threadStatus(thread) {
     // As on the desktop: done only when no agent works.
@@ -70,11 +116,18 @@
     return live !== undefined && open && open.panel.id === panel.id ? live : panel.status || '';
   }
 
+  function newButton() {
+    const add = button('ph-new', 'New thread', icon('add'));
+    add.append(node('span', '', 'New thread'));
+    add.onclick = openPicker;
+    return add;
+  }
+
   function renderList() {
     list.replaceChildren();
     if (!threads.length) {
       const empty = node('div', 'ph-empty');
-      empty.append(node('h2', '', 'No open threads'), node('p', '', 'Threads with an agent or tool open in the desktop app show here.'));
+      empty.append(node('h2', '', 'No open threads'), node('p', '', 'Threads with an agent or tool open in the desktop app show here.'), newButton());
       list.append(empty);
       return;
     }
@@ -92,7 +145,77 @@
       card.onclick = () => show(thread.id, '', true);
       list.append(card);
     });
+    list.append(newButton());
   }
+
+  // As the desktop's picker: General, then recent projects with the desktop's current one first, then the rest.
+  // A Git project gets its own worktree or works in its folder; other projects work in their folder.
+  function renderPicker() {
+    options.replaceChildren();
+    const row = (label, glyph, hint, run) => {
+      const item = button('ph-option', label, icon(glyph));
+      item.dataset.label = label.toLowerCase();
+      const text = node('small');
+      text.append(...[hint].flat());
+      item.append(node('span', '', label), text);
+      item.onclick = () => { if (!picker.dataset.busy) run(); };
+      options.append(item);
+    };
+    const heading = text => options.append(node('h3', '', text));
+    const project = p => {
+      const git = p.git && p.branch;
+      const hint = git ? [worktree.checked ? 'New worktree from ' : 'Opens folder on ', node('code', '', p.branch)] : p.git ? 'Opens folder · No branch' : 'Opens folder · No Git';
+      row(p.label || p.name, 'folder_open', hint, () => create(p.name, !(worktree.checked && git)));
+    };
+    row('General', 'chat_bubble_outline', 'Chat without a folder', () => create('', false));
+    const recent = projects.filter(p => p.recent), rest = projects.filter(p => !p.recent);
+    if (recent.length) { heading('Recent'); recent.forEach(project); }
+    if (rest.length) { heading('All projects'); rest.forEach(project); }
+    filterPicker();
+  }
+  function filterPicker() {
+    const query = search.value.trim().toLowerCase();
+    [...options.children].forEach(item => { item.hidden = item.dataset.label ? !item.dataset.label.includes(query) : !!query; });
+  }
+  // push adds a history entry, so the back gesture closes the picker.
+  function openPicker(push = true) {
+    search.value = '';
+    pickerStatus.textContent = '';
+    delete picker.dataset.busy;
+    renderPicker();
+    picker.hidden = false;
+    if (push) history.pushState({picker: true}, '', location.href);
+  }
+  function closePicker() {
+    picker.hidden = true;
+    search.blur();
+  }
+  function create(project, folder) {
+    if (!window.__ws || !__ws.call('phone.thread.create', {sid, project, folder})) {
+      pickerStatus.textContent = 'Libro is not connected. Try again in a moment.';
+      return;
+    }
+    picker.dataset.busy = 'true';
+    pickerStatus.textContent = 'Creating the thread…';
+  }
+  // The new thread opens in place of the picker, so the back gesture returns to the list.
+  // A picker closed while waiting leaves the phone where it is.
+  function created(nextThreads, nextProjects, id) {
+    const waiting = !picker.hidden && picker.dataset.busy;
+    update(nextThreads, nextProjects);
+    if (!waiting) return;
+    closePicker();
+    if (!threads.some(item => item.id === id)) return;
+    history.replaceState({thread: id}, '', threadHash(id));
+    show(id, '', false);
+  }
+  function failed(message) {
+    delete picker.dataset.busy;
+    pickerStatus.textContent = message;
+  }
+  search.addEventListener('input', filterPicker);
+  choice.addEventListener('change', renderPicker);
+  dismiss.onclick = () => history.back();
 
   // A card without a description goes by its branch, as on the desktop.
   function threadTitle(thread) {
@@ -107,15 +230,31 @@
     if (!open) return;
     open.thread.panels.forEach(panel => {
       const tab = button('ph-tab', panel.name, icon(kindIcon[panel.kind] || 'public'));
+      tab.setAttribute('role', 'menuitemradio');
       tab.append(node('span', '', panel.name));
       const status = panelStatus(panel);
       if (status) tab.dataset.status = status;
-      tab.setAttribute('aria-current', String(panel.id === open.panel.id));
-      tab.onclick = () => show(open.thread.id, panel.id, false);
+      const current = panel.id === open.panel.id;
+      tab.setAttribute('aria-checked', String(current));
+      if (current) tab.append(icon('check'));
+      tab.onclick = () => { closeMenu(); show(open.thread.id, panel.id, false); };
       tabs.append(tab);
     });
     tabs.hidden = open.thread.panels.length < 2;
   }
+  function openMenu() {
+    renderTabs();
+    sizeValue.textContent = String(fontSize);
+    menuLayer.hidden = false;
+    more.setAttribute('aria-expanded', 'true');
+  }
+  function closeMenu() {
+    menuLayer.hidden = true;
+    more.setAttribute('aria-expanded', 'false');
+  }
+  more.onclick = () => { if (menuLayer.hidden) openMenu(); else closeMenu(); };
+  // A tap beside the menu closes it.
+  menuLayer.onclick = event => { if (!menu.contains(event.target)) closeMenu(); };
 
   function closeTerminal() {
     if (!open || !open.el) return;
@@ -136,7 +275,8 @@
     open = {thread, panel, el: same ? open.el : null};
     root.dataset.view = 'panel';
     title.textContent = threadTitle(thread);
-    subtitle.textContent = thread.title ? threadPlace(thread) : thread.branch ? thread.project || '' : '';
+    // Without tabs, the subtitle names the shown panel when the thread has more than one.
+    subtitle.textContent = [thread.title ? threadPlace(thread) : thread.branch ? thread.project || '' : '', thread.panels.length > 1 ? panel.name : ''].filter(Boolean).join(' · ');
     renderTabs();
     const terminal = !!panel.terminal;
     root.dataset.terminal = String(terminal);
@@ -155,6 +295,7 @@
   }
 
   function showList() {
+    closeMenu();
     closeTerminal();
     open = null;
     root.dataset.view = 'list';
@@ -164,7 +305,12 @@
     renderList();
   }
 
-  function update(next) {
+  function update(next, nextProjects) {
+    if (Array.isArray(nextProjects) && JSON.stringify(nextProjects) !== JSON.stringify(projects)) {
+      projects = nextProjects;
+      // An open picker shows current branches and keeps its search.
+      if (!picker.hidden && !picker.dataset.busy) renderPicker();
+    }
     // Unchanged lists leave the screen alone, so scrolled tabs stay where they are.
     if (JSON.stringify(next) === shown) return;
     shown = JSON.stringify(next);
@@ -220,12 +366,15 @@
   function setFontSize(size) {
     fontSize = Math.min(20, Math.max(8, size));
     try { localStorage.setItem('libro.phone.fontSize', String(fontSize)); } catch (_) {}
+    sizeValue.textContent = String(fontSize);
     if (open && open.el) window.__libroTerminalFontSize(open.panel.id, fontSize);
   }
   smaller.onclick = () => setFontSize(fontSize - 1);
   larger.onclick = () => setFontSize(fontSize + 1);
   back.onclick = () => { if (history.state && typeof history.state.thread === 'string') history.back(); else showList(); };
   window.addEventListener('popstate', () => {
+    if (history.state && history.state.picker) { if (picker.hidden) openPicker(false); return; }
+    if (!picker.hidden) { closePicker(); return; }
     const id = hashThread();
     if (threads.some(item => item.id === id)) show(id, '', false); else showList();
   });
@@ -253,10 +402,10 @@
     refresh();
   });
 
-  window.addEventListener('libro-agent-status', () => { if (open) renderTabs(); });
+  window.addEventListener('libro-agent-status', () => { if (open && !menuLayer.hidden) renderTabs(); });
   setInterval(refresh, 4000);
 
-  window.libroPhone = {update};
+  window.libroPhone = {update, created, failed};
   const start = hashThread();
   if (threads.some(item => item.id === start)) {
     // The back gesture returns to the list, not out of Libro.
