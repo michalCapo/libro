@@ -93,7 +93,7 @@ func RunHolder(desktop bool) error {
 	if _, err = rand.Read(secret[:]); err != nil {
 		return err
 	}
-	auth, err := newFrontAuth()
+	auth, err := newFrontAuth(dataDir)
 	if err != nil {
 		return err
 	}

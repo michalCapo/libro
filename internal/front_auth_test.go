@@ -4,6 +4,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -54,7 +57,7 @@ func TestFrameGuard(t *testing.T) {
 }
 
 func TestFrontAuthHeaderAndHeadDoesNotConsumeCode(t *testing.T) {
-	auth, err := newFrontAuth()
+	auth, err := newFrontAuth(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +101,7 @@ func TestSignInStaysOnLibro(t *testing.T) {
 }
 
 func TestSignInWithTypedCode(t *testing.T) {
-	auth, err := newFrontAuth()
+	auth, err := newFrontAuth(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,5 +164,29 @@ func TestSignInWithTypedCode(t *testing.T) {
 	}
 	if rec := post(code, ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("code after too many wrong ones: status %d, want 403", rec.Code)
+	}
+}
+
+func TestSignInSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	first, err := newFrontAuth(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := newFrontAuth(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.AddCookie(&http.Cookie{Name: authCookieName(), Value: first.cookieSecret})
+	if !second.allowed(req) {
+		t.Fatal("a browser signed in before the restart is signed out")
+	}
+	if first.secret == first.cookieSecret {
+		t.Fatal("the window's secret is saved to disk")
+	}
+	// Windows reports no Unix permissions.
+	if info, err := os.Stat(filepath.Join(dir, cookieSecretFile)); err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("saved secret: %v %v", info, err)
 	}
 }

@@ -83,10 +83,13 @@ func TestReloadKeepsTerminalsRunning(t *testing.T) {
 		}
 	})
 	client := &http.Client{Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	get := func(path, cookie string) int {
+	// get sends a browser's cookie, or with window set, the desktop window's header.
+	get := func(path, cookie string, window ...bool) int {
 		t.Helper()
 		request, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+path, nil)
-		if cookie != "" {
+		if len(window) > 0 && window[0] {
+			request.Header.Set(authHeader, cookie)
+		} else if cookie != "" {
 			request.AddCookie(&http.Cookie{Name: authCookieName(), Value: cookie})
 		}
 		// The holder binds its port a moment after it starts.
@@ -104,7 +107,7 @@ func TestReloadKeepsTerminalsRunning(t *testing.T) {
 	}
 	page := func() {
 		t.Helper()
-		if status := get("/", strings.Repeat("ab", 32)); status != http.StatusOK {
+		if status := get("/", strings.Repeat("ab", 32), true); status != http.StatusOK {
 			t.Fatalf("page status %d", status)
 		}
 	}
@@ -118,6 +121,9 @@ func TestReloadKeepsTerminalsRunning(t *testing.T) {
 		}
 		if status := get("/", strings.Repeat("cd", 32)); status != http.StatusUnauthorized {
 			t.Fatalf("page with a wrong secret: status %d", status)
+		}
+		if status := get("/", strings.Repeat("ab", 32)); status != http.StatusUnauthorized {
+			t.Fatalf("page with the window's secret as a cookie: status %d", status)
 		}
 		var out strings.Builder
 		if err := RunURLCLI(nil, &out); err != nil {

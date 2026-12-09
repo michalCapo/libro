@@ -98,9 +98,14 @@ available on an Android phone:
 
 2. In the Vemari Android app, paste the token or scan its QR code.
 3. On the computer, run `libro url`. It prints a sign-in link, such as
-   `http://127.0.0.1:8100/_libro/auth?code=…`, that works once within 10 minutes.
-4. Open this link in the phone's browser. The phone stays signed in until Libro
-   restarts; after a restart, a new link is required.
+   `http://127.0.0.1:8100/_libro/auth?code=…`, and its code, such as
+   `Code: abcd-efgh`. Both work once within 10 minutes.
+4. Open Libro in the Vemari app and enter the code on the sign-in page, or open
+   the link in a browser where the address can be changed. The phone stays
+   signed in, also after Libro restarts, for up to 400 days.
+
+To sign out every browser and phone, delete the `browser-sign-in` file in
+Libro's data folder (`~/.local/share/libro` on Linux) and restart Libro.
 
 `libro --no-desktop` prints such a link when it starts, for a browser on the
 computer.

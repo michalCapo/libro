@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -22,9 +23,11 @@ import (
 // reach 127.0.0.1, so pages, assets and terminal sockets need the secret of
 // this Libro run. The desktop window gets it from its environment; a browser
 // or a phone signs in once with a one-time link, or types its code where it
-// cannot edit an address, and keeps the secret as a cookie.
+// cannot edit an address, and keeps a cookie. The cookie's secret is saved,
+// so signed-in browsers stay signed in when Libro restarts.
 type frontAuth struct {
-	secret string
+	secret       string // per run, for the desktop window
+	cookieSecret string // kept across restarts, for browsers and phones
 
 	mu       sync.Mutex
 	codes    map[string]time.Time // one-time sign-in codes -> expiry
@@ -36,6 +39,11 @@ const (
 	loginCodeTTL = 10 * time.Minute
 	// authEnv passes the secret to the window, or from a window that started Libro.
 	authEnv = "LIBRO_AUTH"
+	// cookieSecretFile in the data folder keeps browsers signed in across
+	// restarts; deleting it signs every browser and phone out at the next start.
+	cookieSecretFile = "browser-sign-in"
+	// cookieMaxAge is the longest a browser keeps a cookie (400 days).
+	cookieMaxAge = 400 * 24 * time.Hour
 	// authHeader carries the secret from Electron, scoped strictly to Libro's own
 	// host and port so no other localhost service receives it.
 	authHeader = "X-Libro-Auth"
@@ -49,8 +57,9 @@ const (
 var authSecretPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // newFrontAuth uses the secret of a window that started Libro, else a new one.
-// Terminals must not inherit it.
-func newFrontAuth() (*frontAuth, error) {
+// Terminals must not inherit it. The cookie secret is read from dataDir, or
+// made and saved there.
+func newFrontAuth(dataDir string) (*frontAuth, error) {
 	secret := os.Getenv(authEnv)
 	_ = os.Unsetenv(authEnv)
 	if !authSecretPattern.MatchString(secret) {
@@ -59,7 +68,57 @@ func newFrontAuth() (*frontAuth, error) {
 			return nil, err
 		}
 	}
-	return &frontAuth{secret: secret, codes: map[string]time.Time{}}, nil
+	cookieSecret, err := savedCookieSecret(filepath.Join(dataDir, cookieSecretFile))
+	if err != nil {
+		return nil, err
+	}
+	return &frontAuth{secret: secret, cookieSecret: cookieSecret, codes: map[string]time.Time{}}, nil
+}
+
+// savedCookieSecret reads the saved secret, or saves a new one. Two Libros
+// starting at once agree on one: a new file is linked into place only where
+// none exists, and the one that loses reads the winner's.
+func savedCookieSecret(path string) (string, error) {
+	read := func() string {
+		data, err := os.ReadFile(path)
+		if secret := strings.TrimSpace(string(data)); err == nil && authSecretPattern.MatchString(secret) {
+			return secret
+		}
+		return ""
+	}
+	if secret := read(); secret != "" {
+		return secret, nil
+	}
+	secret, err := randomHex(32)
+	if err != nil {
+		return "", err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(temp.Name()) }()
+	_, err = temp.WriteString(secret + "\n")
+	if closeErr := temp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", err
+	}
+	if err = os.Link(temp.Name(), path); err == nil {
+		return secret, nil
+	}
+	if saved := read(); saved != "" {
+		return saved, nil
+	}
+	// A damaged file, or a file system without links: replace it.
+	if err = os.Rename(temp.Name(), path); err != nil {
+		return "", err
+	}
+	return secret, nil
 }
 
 func randomHex(size int) (string, error) {
@@ -80,7 +139,7 @@ func (a *frontAuth) allowed(req *http.Request) bool {
 		return subtle.ConstantTimeCompare([]byte(header), []byte(a.secret)) == 1
 	}
 	cookie, err := req.Cookie(authCookieName())
-	return err == nil && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(a.secret)) == 1
+	return err == nil && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(a.cookieSecret)) == 1
 }
 
 // newCode returns a short code a person can type on a phone.
@@ -182,8 +241,8 @@ func (a *frontAuth) login(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{
-		Name: authCookieName(), Value: a.secret, Path: "/",
-		MaxAge: int((30 * 24 * time.Hour).Seconds()), HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		Name: authCookieName(), Value: a.cookieSecret, Path: "/",
+		MaxAge: int(cookieMaxAge.Seconds()), HttpOnly: true, SameSite: http.SameSiteStrictMode,
 	})
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")
@@ -250,7 +309,7 @@ button{background:#eee;color:#111;border:0;font-weight:600}.problem{color:#f88}c
 
 const urlHelp = `Print a one-time link and its code that sign a browser or a phone in to the running Libro.
 Open the link, or enter the code on Libro's sign-in page where the address cannot be changed.
-They work once, within 10 minutes; the browser stays signed in until Libro restarts.
+They work once, within 10 minutes; the browser stays signed in, also after Libro restarts.
 CLI: libro url.
 `
 
