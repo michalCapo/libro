@@ -132,7 +132,6 @@ func codexThreadTitle(home, hint string) (string, string, int) {
 	if db == nil {
 		return "", "", 0
 	}
-	defer func() { _ = db.Close() }()
 	id := hint
 	if prefix, shortened := strings.CutSuffix(hint, "..."); shortened {
 		// Resolve only a unique ID, never the newest session in a directory.

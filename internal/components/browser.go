@@ -18,8 +18,10 @@ var ready = {};       // appID -> true when dom-ready has fired
 var queued = {};      // appID -> [fn, fn, ...] calls waiting for dom-ready
 var initialized = {};
 // --- Browser shortcuts script injected into webview guest pages ---
-var browserShortcutsScript = '(' + function(){
-	if(window.__libroBrowserShortcuts) return;
+// messageKey and the page tool nonce live only in this closure: the page
+// cannot read them, so it cannot fake focus changes or page tool results.
+var browserShortcutsSource = function(messageKey){
+	if(window.__libroBrowserShortcuts) return false;
 	window.__libroBrowserShortcuts = true;
 	var pageToolMode = '';
 	var pageToolHighlight = null;
@@ -33,9 +35,17 @@ var browserShortcutsScript = '(' + function(){
 	var pageToolFrameRoots = [];
 	var pageToolKeys = {};
 	var pageToolHeld = false;
+	// Set by Libro when the user starts a page tool; it ends with the tool.
+	var pageToolNonce = '';
 
 	function pageToolMessage(kind, payload) {
-		try { console.log('__libro:page-tool:' + kind + ':' + JSON.stringify(payload)); } catch (err) {}
+		try { console.log('__libro:page-tool:' + kind + ':' + JSON.stringify(Object.assign({}, payload, {nonce: pageToolNonce}))); } catch (err) {}
+	}
+	// The user closed the tool: Libro accepts no more results from this session.
+	function pageToolEnd() {
+		if (!pageToolNonce) return;
+		pageToolMessage('end', {});
+		pageToolNonce = '';
 	}
 	function removePageToolHighlight() {
 		if (pageToolHighlight && pageToolHighlight.parentNode) pageToolHighlight.parentNode.removeChild(pageToolHighlight);
@@ -122,7 +132,7 @@ var browserShortcutsScript = '(' + function(){
 	}
 	function pageToolFrozen() {
 		// A page update can remove the prompt; do not stay frozen without it.
-		if (pageToolPrompt && !pageToolPrompt.isConnected) pageToolPromptClose();
+		if (pageToolPrompt && !pageToolPrompt.isConnected) { pageToolPromptClose(); pageToolEnd(); }
 		return !!(pageToolMode || pageToolPending || pageToolPrompt || pageToolHeld);
 	}
 	// The page stays frozen behind a drawing, as it does behind a prompt.
@@ -138,6 +148,10 @@ var browserShortcutsScript = '(' + function(){
 	function pageToolSync() {
 		var frozen = pageToolFrozen();
 		try {
+			if (document.documentElement) {
+				if (frozen) document.documentElement.setAttribute('data-libro-page-tool-frozen', '1');
+				else document.documentElement.removeAttribute('data-libro-page-tool-frozen');
+			}
 			if (!pageToolFrameSheet) {
 				pageToolFrameSheet = new CSSStyleSheet();
 				pageToolFrameSheet.replaceSync('iframe,frame,embed,object{pointer-events:none!important}');
@@ -166,6 +180,7 @@ var browserShortcutsScript = '(' + function(){
 		if (payload && payload.session && (payload.session !== pageToolSession || !pageToolPending)) return;
 		pageToolPromptClose();
 		var panel = document.createElement('div');
+		panel.setAttribute('data-libro-page-tool', '1');
 		panel.setAttribute('popover', 'manual');
 		panel.setAttribute('role', 'dialog');
 		panel.setAttribute('aria-label', payload && payload.kind === 'area' ? 'Describe selected page area' : 'Describe selected page element');
@@ -257,9 +272,9 @@ var browserShortcutsScript = '(' + function(){
 				reader.readAsDataURL(file);
 			});
 		});
-		root.addEventListener('keydown', function(event) { if (event.key === 'Escape') { event.preventDefault(); pageToolPromptClose(); } });
-		close.onclick = function() { pageToolPromptClose(); };
-		cancel.onclick = function() { pageToolPromptClose(); };
+		root.addEventListener('keydown', function(event) { if (event.key === 'Escape') { event.preventDefault(); pageToolPromptClose(); pageToolEnd(); } });
+		close.onclick = function() { pageToolPromptClose(); pageToolEnd(); };
+		cancel.onclick = function() { pageToolPromptClose(); pageToolEnd(); };
 		send.onclick = function(event) {
 			event.preventDefault();
 			if (pendingImages) return;
@@ -268,7 +283,7 @@ var browserShortcutsScript = '(' + function(){
 			pageToolMessage('selection', {kind: payload && payload.kind || 'element', url: appURL || window.location.href, request: request, element: payload && payload.element || null, area: payload && payload.area || null, screenshot: payload && payload.screenshot || '', images: images.map(function(image) { return image.data; })});
 		};
 		window.__libroPageToolResult = function(sent, error) {
-			if (sent) pageToolPromptClose();
+			if (sent) { pageToolPromptClose(); pageToolNonce = ''; }
 			else { summary.textContent = error || 'Agent is not ready. Your prompt is saved here; try again.'; input.focus(); }
 		};
 		input.addEventListener('keydown', function(event) {
@@ -298,8 +313,9 @@ var browserShortcutsScript = '(' + function(){
 		pageToolMessage('mode', {mode: '', previous: mode || ''});
 		pageToolSync();
 	}
-	function pageToolSetMode(mode) {
+	function pageToolSetMode(mode, nonce) {
 		if (mode !== 'annotate' && mode !== 'area') mode = '';
+		pageToolNonce = mode ? String(nonce || '') : '';
 		if (pageToolMode === mode) return;
 		if (pageToolMode) pageToolStop(pageToolMode);
 		pageToolMode = mode;
@@ -389,9 +405,10 @@ var browserShortcutsScript = '(' + function(){
 	// reloads are blocked until the prompt is sent or cancelled.
 	var pageToolHandlers = {pointerover: pageToolPointerOver, pointerout: pageToolPointerOut, click: pageToolClick, pointerdown: pageToolPointerDown, pointermove: pageToolPointerMove, pointerup: pageToolPointerUp, pointercancel: pageToolPointerCancel, keydown: pageToolKeydown};
 	function pageToolKeydown(event) {
-		if (event.key !== 'Escape') browserKeydown(event);
-		else if (pageToolMode) pageToolStop(pageToolMode);
+		if (event.key !== 'Escape') { browserKeydown(event); return; }
+		if (pageToolMode) pageToolStop(pageToolMode);
 		else pageToolPromptClose();
+		pageToolEnd();
 	}
 	function pageToolEvent(event) {
 		if (!pageToolFrozen()) {
@@ -467,11 +484,11 @@ var browserShortcutsScript = '(' + function(){
 	}
 	function syncInputFocus() {
 		if (window.__libroKeyboardPassthrough) {
-			console.log('__libro:passthrough');
-			console.log('__libro:inputfocus');
+			console.log('__libro:passthrough:' + messageKey);
+			console.log('__libro:inputfocus:' + messageKey);
 			return;
 		}
-		console.log(activeEditableElement() ? '__libro:inputfocus' : '__libro:inputblur');
+		console.log((activeEditableElement() ? '__libro:inputfocus:' : '__libro:inputblur:') + messageKey);
 	}
 	// Track input focus state — the Electron main process listens for these
 	// console messages to decide whether to intercept plain keys (j/k/h/l etc.)
@@ -495,12 +512,11 @@ var browserShortcutsScript = '(' + function(){
 		var ae = activeEditableElement();
 		if(ae) return;
 		var handled = true;
+		// Page tool, address, reload, zoom and viewport keys are handled by
+		// Libro's main process (electron/main.js) before the page sees them.
 		switch(e.key) {
-			case 'a': pageToolMessage('activate', {mode:'annotate'}); break;
-			case 'd': pageToolMessage('activate', {mode:'area'}); break;
-			case 'p': pageToolMessage('activate', {mode:'page'}); break;
 			case 'Escape':
-				if (pageToolMode) pageToolStop(pageToolMode);
+				if (pageToolMode) { pageToolStop(pageToolMode); pageToolEnd(); }
 				else handled = false;
 				break;
 			case 'g': window.scrollTo({top: 0, behavior: 'smooth'}); break;
@@ -509,20 +525,39 @@ var browserShortcutsScript = '(' + function(){
 			case 'k': window.scrollBy({top: -800, behavior: 'smooth'}); break;
 			case 'h': window.scrollBy({left: -480, behavior: 'smooth'}); break;
 			case 'l': window.scrollBy({left: 480, behavior: 'smooth'}); break;
-			case 'o': console.log('__libro:urlpopup'); break;
-			case 'r': console.log('__libro:reload'); break;
-			case '-': console.log('__libro:zoom-out'); break;
-			case '=': console.log('__libro:zoom-in'); break;
-			case '0': console.log('__libro:zoom-reset'); break;
-			case 'm': console.log('__libro:viewport'); break;
-			case 'M': console.log('__libro:viewportrotate'); break;
 			default: handled = false;
 		}
 		if(handled) { e.preventDefault(); e.stopPropagation(); }
 	}
 	document.addEventListener('keydown', browserKeydown, true);
 	syncInputFocus();
-} + ')()';
+	return true;
+};
+var pageToolNonces = {}; // appID -> nonce of the page tool session the user started
+var pageToolSubmitting = {}; // appID -> nonce currently submitting a selection
+
+function randomToken() {
+	var bytes = new Uint8Array(16);
+	crypto.getRandomValues(bytes);
+	return Array.prototype.map.call(bytes, function(b) { return ('0' + b.toString(16)).slice(-2); }).join('');
+}
+
+// execWebviewScript runs Libro's code in Electron's isolated V8 world so page
+// scripts cannot read or monkey-patch nonces, message keys or tool functions.
+function execWebviewScript(wv, code, options) {
+	if (window.libroElectron && window.libroElectron.execWebview && typeof wv.getWebContentsId === 'function') {
+		return window.libroElectron.execWebview(wv.getWebContentsId(), code, options || {});
+	}
+	return Promise.resolve(wv.executeJavaScript(code, !!(options && options.userGesture)));
+}
+
+// installBrowserShortcuts runs the guest script in an isolated world with a key
+// registered in Electron before execution so even the initial focus state counts.
+function installBrowserShortcuts(wv, after, userGesture) {
+	var key = randomToken();
+	var js = '(function(){var installed=(' + browserShortcutsSource + ')(' + JSON.stringify(key) + ');' + (after || '') + ';return installed;})()';
+	return execWebviewScript(wv, js, { userGesture: !!userGesture, messageKey: key });
+}
 
 window.__libroOpenConsole = function(appID) {
 	var wv = window.__libroWebviews[appID];
@@ -684,14 +719,18 @@ window.__libroCaptureBrowserVoiceInput = async function(appID) {
 function executePageToolMode(appID, mode) {
 	var wv = pageToolWebview(appID);
 	if (!wv) return Promise.reject(new Error('Browser page is unavailable.'));
+	// Only a tool the user starts gets a nonce; results without it are ignored.
+	var nonce = mode ? randomToken() : '';
+	if (nonce) pageToolNonces[appID] = nonce;
+	else delete pageToolNonces[appID];
 	// Install and activate in one execution: a navigation or an early shortcut
 	// can run before the normal dom-ready injection has installed the tools.
-	var js = browserShortcutsScript + ';window.__libroSetPageToolMode(' + JSON.stringify(mode || '') + ');true;';
+	var after = 'window.__libroSetPageToolMode(' + JSON.stringify(mode || '') + ',' + JSON.stringify(nonce) + ')';
 	if (wv.executeJavaScript) {
 		return new Promise(function(resolve, reject) {
 			whenReady(appID, function() {
 				// A user gesture lets the page's unload guard block reloads.
-				try { Promise.resolve(wv.executeJavaScript(js, true)).then(resolve, reject); }
+				try { installBrowserShortcuts(wv, after, true).then(resolve, reject); }
 				catch (err) { reject(err); }
 			});
 		});
@@ -727,13 +766,13 @@ window.__libroTogglePageTool = function(appID, mode) {
 
 
 function holdPage(guest, held) {
-	try { Promise.resolve(guest.executeJavaScript('window.__libroPageToolHold&&window.__libroPageToolHold(' + held + ')', true)).catch(function() {}); } catch (err) {}
+	try { execWebviewScript(guest, 'window.__libroPageToolHold&&window.__libroPageToolHold(' + held + ')', { userGesture: true }).catch(function() {}); } catch (err) {}
 }
 
 async function takePagePicture(appID, guest) {
 	// Marks from another page tool must leave the page before the picture.
 	await executePageToolMode(appID, '');
-	await guest.executeJavaScript('window.__libroPageToolPromptClose();new Promise(function(done){requestAnimationFrame(function(){requestAnimationFrame(done);});setTimeout(done,200);})');
+	await execWebviewScript(guest, 'window.__libroPageToolPromptClose();new Promise(function(done){requestAnimationFrame(function(){requestAnimationFrame(done);});setTimeout(done,200);})');
 	return window.libroElectron.capturePageArea(guest.getWebContentsId(), {viewport:true});
 }
 
@@ -786,12 +825,22 @@ function pageToolContext(payload, appID) {
 	return lines.join('\n');
 }
 
+function pageToolSessionValid(appID, nonce, guest) {
+	return !!nonce && pageToolNonces[appID] === nonce && (!guest || pageToolWebview(appID) === guest);
+}
+
 async function receivePageToolMessage(appID, kind, rawPayload) {
 	if (!appID) return;
 	var payload = {};
 	try { payload = JSON.parse(rawPayload || '{}') || {}; } catch (err) { return; }
-	if (kind === 'activate') {
-		if (payload.mode === 'annotate' || payload.mode === 'area' || payload.mode === 'page') window.__libroTogglePageTool(appID, payload.mode);
+	// Any page can write to its console; only the isolated tool session the user
+	// started knows the nonce.
+	var nonce = pageToolNonces[appID];
+	if (!nonce || payload.nonce !== nonce) return;
+	delete payload.nonce;
+	if (kind === 'end') {
+		delete pageToolNonces[appID];
+		delete pageToolSubmitting[appID];
 		return;
 	}
 	if (kind === 'mode') {
@@ -805,36 +854,50 @@ async function receivePageToolMessage(appID, kind, rawPayload) {
 			if (!guest || !window.libroElectron || !window.libroElectron.capturePageArea) throw new Error('Open Libro desktop to capture page areas.');
 			var rect = payload.kind === 'element' ? payload.element && payload.element.viewportRect : payload.area;
 			var screenshot = await window.libroElectron.capturePageArea(guest.getWebContentsId(), rect);
+			if (!pageToolSessionValid(appID, nonce, guest)) return;
 			payload.screenshot = (await window.__libroSavePageToolImages(appID, [screenshot]))[0];
-			await guest.executeJavaScript('window.__libroPageToolPromptOpen(' + JSON.stringify(payload) + ', ' + JSON.stringify(payload.url) + ')');
+			if (!pageToolSessionValid(appID, nonce, guest)) return;
+			await execWebviewScript(guest, 'window.__libroPageToolPromptOpen(' + JSON.stringify(payload) + ', ' + JSON.stringify(payload.url) + ')');
 		} catch (err) {
-			if (guest && guest.executeJavaScript) guest.executeJavaScript('window.__libroPageToolPromptClose && window.__libroPageToolPromptClose(' + JSON.stringify(payload.session || 0) + ')').catch(function() {});
-			if (window.__libroShowToast) window.__libroShowToast('Screenshot failed', err.message || 'Try the annotation again in Libro desktop.', 'error');
+			if (pageToolSessionValid(appID, nonce, guest)) {
+				execWebviewScript(guest, 'window.__libroPageToolPromptClose && window.__libroPageToolPromptClose(' + JSON.stringify(payload.session || 0) + ')').catch(function() {});
+				if (window.__libroShowToast) window.__libroShowToast('Screenshot failed', err.message || 'Try the annotation again in Libro desktop.', 'error');
+			}
 		}
 		return;
 	}
 	if (kind === 'selection') {
-		pageToolButtonState(appID, '');
-		var request = String(payload.request || '').trim();
-		if (!request) return;
-		if ((payload.kind === 'area' || payload.kind === 'element') && !payload.screenshot) return;
-		if (payload.images && payload.images.length) {
-			try {
-				var images = await window.libroElectron.savePageToolImages(pageToolWebview(appID).getWebContentsId(), payload.images);
-				payload.attachments = await window.__libroSavePageToolImages(appID, images);
-			} catch (err) {
-				var guest = pageToolWebview(appID);
-				if (guest && guest.executeJavaScript) await guest.executeJavaScript('window.__libroPageToolResult(false, "Could not attach images. Try again.")');
-				return;
+		if (pageToolSubmitting[appID] === nonce) return;
+		pageToolSubmitting[appID] = nonce;
+		var guest = pageToolWebview(appID);
+		try {
+			pageToolButtonState(appID, '');
+			var request = String(payload.request || '').trim();
+			if (!request) return;
+			if ((payload.kind === 'area' || payload.kind === 'element') && !payload.screenshot) return;
+			if (payload.images && payload.images.length) {
+				try {
+					var images = await window.libroElectron.savePageToolImages(guest.getWebContentsId(), payload.images);
+					if (!pageToolSessionValid(appID, nonce, guest)) return;
+					payload.attachments = await window.__libroSavePageToolImages(appID, images);
+				} catch (err) {
+					if (pageToolSessionValid(appID, nonce, guest)) {
+						await execWebviewScript(guest, 'window.__libroPageToolResult(false, "Could not attach images. Try again.")').catch(function() {});
+					}
+					return;
+				}
 			}
-		}
-		var targetLabel = payload.kind === 'area' ? 'Page area annotation' : 'HTML element annotation';
-		var prompt = '\n\n--- BEGIN ' + targetLabel + ' ---\nUser request: ' + request + '\n\n' + pageToolContext(payload, appID) + '\n--- END ' + targetLabel + ' ---\n\n';
-		var sent = window.__libroSendPageToolPrompt && window.__libroSendPageToolPrompt(prompt, !!window.__libroPageToolsAutoExecute);
-		var wv = pageToolWebview(appID);
-		if (wv && wv.executeJavaScript) wv.executeJavaScript('window.__libroPageToolResult && window.__libroPageToolResult(' + !!sent + ')').catch(function() {});
-		if (window.__libroShowToast) {
-			window.__libroShowToast(sent ? (window.__libroPageToolsAutoExecute ? 'Prompt sent to agent' : 'Prompt pasted to agent') : 'No active agent panel', sent ? '' : 'Start or select an agent and try again.', sent ? 'success' : 'error');
+			if (!pageToolSessionValid(appID, nonce, guest)) return;
+			var targetLabel = payload.kind === 'area' ? 'Page area annotation' : 'HTML element annotation';
+			var prompt = '\n\n--- BEGIN ' + targetLabel + ' ---\nUser request: ' + request + '\n\n' + pageToolContext(payload, appID) + '\n--- END ' + targetLabel + ' ---\n\n';
+			var sent = window.__libroSendPageToolPrompt && window.__libroSendPageToolPrompt(prompt, !!window.__libroPageToolsAutoExecute);
+			if (sent && pageToolNonces[appID] === nonce) delete pageToolNonces[appID];
+			if (guest) execWebviewScript(guest, 'window.__libroPageToolResult && window.__libroPageToolResult(' + !!sent + ')').catch(function() {});
+			if (window.__libroShowToast) {
+				window.__libroShowToast(sent ? (window.__libroPageToolsAutoExecute ? 'Prompt sent to agent' : 'Prompt pasted to agent') : 'No active agent panel', sent ? '' : 'Start or select an agent and try again.', sent ? 'success' : 'error');
+			}
+		} finally {
+			if (pageToolSubmitting[appID] === nonce) delete pageToolSubmitting[appID];
 		}
 	}
 }
@@ -968,8 +1031,8 @@ window.__libroRotateSelectedBrowserViewport = function(appID) {
 	if (wv) refocusWebview(appID, wv);
 };
 
-function injectBrowserShortcuts(wv, appID) {
-	try { Promise.resolve(wv.executeJavaScript(browserShortcutsScript)).catch(function() {}); } catch(err) {}
+function injectBrowserShortcuts(wv) {
+	try { installBrowserShortcuts(wv).catch(function() {}); } catch(err) {}
 }
 
 function refocusWebview(appID, wv) {
@@ -1083,11 +1146,10 @@ function observeDevtoolsPanel(appID) {
 	devtoolsPanelObservers[appID] = observer;
 }
 
+// The DevTools view follows its panel on resize, scroll and transition events,
+// at most once a frame, instead of measuring the panel on every frame. A slow
+// check catches a panel moved by a neighbour that changed width.
 function startDevtoolsBoundsSync(appID) {
-	if (!window.requestAnimationFrame) {
-		updateDevtoolsBounds(appID, true);
-		return;
-	}
 	var syncer = devtoolsPanelSyncers[appID];
 	if (syncer && syncer.running) return;
 	syncer = syncer || {};
@@ -1095,13 +1157,22 @@ function startDevtoolsBoundsSync(appID) {
 	syncer.lastBounds = null;
 	devtoolsPanelSyncers[appID] = syncer;
 	updateDevtoolsBounds(appID, true);
-	function tick() {
-		var current = devtoolsPanelSyncers[appID];
-		if (!current || !current.running) return;
-		if (isDevtoolsPanelVisible(appID)) updateDevtoolsBounds(appID, false);
-		current.rafId = window.requestAnimationFrame(tick);
+	syncer.update = function() {
+		if (syncer.rafId || !window.requestAnimationFrame) return;
+		syncer.rafId = window.requestAnimationFrame(function() {
+			syncer.rafId = 0;
+			if (syncer.running && isDevtoolsPanelVisible(appID)) updateDevtoolsBounds(appID, false);
+		});
+	};
+	window.addEventListener('resize', syncer.update);
+	window.addEventListener('scroll', syncer.update, true);
+	document.addEventListener('transitionend', syncer.update, true);
+	var host = document.getElementById('devtools-host-' + appID);
+	if (window.ResizeObserver && host) {
+		syncer.observer = new ResizeObserver(syncer.update);
+		syncer.observer.observe(host);
 	}
-	syncer.rafId = window.requestAnimationFrame(tick);
+	syncer.timer = setInterval(syncer.update, 1000);
 }
 
 function stopDevtoolsBoundsSync(appID) {
@@ -1109,6 +1180,14 @@ function stopDevtoolsBoundsSync(appID) {
 	if (!syncer) return;
 	syncer.running = false;
 	syncer.lastBounds = null;
+	if (syncer.update) {
+		window.removeEventListener('resize', syncer.update);
+		window.removeEventListener('scroll', syncer.update, true);
+		document.removeEventListener('transitionend', syncer.update, true);
+	}
+	if (syncer.observer) syncer.observer.disconnect();
+	syncer.observer = null;
+	clearInterval(syncer.timer);
 	if (syncer.rafId && window.cancelAnimationFrame) {
 		window.cancelAnimationFrame(syncer.rafId);
 	}
@@ -1207,7 +1286,7 @@ function bindWebviewEvents(wv) {
 		ready[appID] = true;
 		var q = queued[appID];
 		if (q) { queued[appID] = null; q.forEach(function(fn){ fn(); }); }
-		injectBrowserShortcuts(wv, appID);
+		injectBrowserShortcuts(wv);
 		focusIfSelected(appID, wv);
 	});
 
@@ -1223,6 +1302,8 @@ function bindWebviewEvents(wv) {
 		applyBrowserMode(appID, 'normal');
 		// A drawing stays open over its picture until it is sent or cancelled.
 		if (pageToolState[appID] !== 'page') pageToolButtonState(appID, '');
+		delete pageToolNonces[appID];
+		delete pageToolSubmitting[appID];
 	});
 	wv.addEventListener('did-navigate-in-page', function(e) {
 		if (!e.isMainFrame) return;
@@ -1238,10 +1319,10 @@ function bindWebviewEvents(wv) {
 	wv.addEventListener('did-finish-load', function() {
 		var appID = currentAppID(wv);
 		if (!appID) return;
-		injectBrowserShortcuts(wv, appID);
+		injectBrowserShortcuts(wv);
 	});
 
-	// Listen for browser shortcut messages
+	// Page tool results; receivePageToolMessage checks the session nonce.
 	wv.addEventListener('console-message', function(e) {
 		var appID = currentAppID(wv);
 		if (!appID) return;
@@ -1250,13 +1331,6 @@ function bindWebviewEvents(wv) {
 			var separator = msg.indexOf(':', '__libro:page-tool:'.length);
 			receivePageToolMessage(appID, msg.slice('__libro:page-tool:'.length, separator), msg.slice(separator + 1));
 		}
-		else if (msg === '__libro:urlpopup') { if (window.__libroOpenURLPopup) window.__libroOpenURLPopup(); }
-		else if (msg === '__libro:reload') { if (window.__libroWvReload) window.__libroWvReload(appID); }
-		else if (msg === '__libro:zoom-out' || msg === '__libro:zoom-in' || msg === '__libro:zoom-reset') {
-			window.__libroWvZoom(appID, msg === '__libro:zoom-reset' ? 0 : msg === '__libro:zoom-out' ? -1 : 1);
-		}
-		else if (msg === '__libro:mobile' || msg === '__libro:viewport') { if (window.__libroToggleSelectedBrowserMobile) window.__libroToggleSelectedBrowserMobile(appID); }
-		else if (msg === '__libro:viewportrotate') { if (window.__libroRotateSelectedBrowserViewport) window.__libroRotateSelectedBrowserViewport(appID); }
 	});
 
 	// Keep failures in host UI: error documents must not replace the requested
@@ -1310,16 +1384,27 @@ function initAll(root) {
 
 initAll(document);
 
-var bodyObserver = new MutationObserver(function(mutations) {
+// One observer serves the whole page. Terminal redraws and action scripts never
+// add or remove browser panels, so their many changes are dropped unscanned.
+function browserPanelMutation(mutation) {
+	var target = mutation.target;
+	return !(target.closest && target.closest('[data-terminal], #libro-action-effects'));
+}
+new MutationObserver(function(mutations) {
+	mutations = mutations.filter(browserPanelMutation);
+	if (!mutations.length) return;
 	mutations.forEach(function(mutation) {
-		// Terminal redraws cannot add browser panels. Avoid scanning their output.
-		if (mutation.target.closest && mutation.target.closest('[data-terminal]')) return;
 		mutation.addedNodes.forEach(function(node) {
 			if (node.nodeType === 1 && node.isConnected) initAll(node);
 		});
 	});
-});
-bodyObserver.observe(document.body, { childList: true, subtree: true });
+	cleanupRemovedWebviews(mutations);
+	mutations.forEach(function(mutation) {
+		mutation.addedNodes.forEach(function(node) {
+			if (node.nodeType === 1) syncBrowserFallbackFrames(node);
+		});
+	});
+}).observe(document.body, { childList: true, subtree: true });
 window.addEventListener('resize', function() {
 	Object.keys(window.__libroWebviews).forEach(function(appID) {
 		updateDevtoolsBounds(appID);
@@ -1327,7 +1412,7 @@ window.addEventListener('resize', function() {
 });
 
 // Clean up only the removed instance, never its replacement.
-var cleanupObserver = new MutationObserver(function(mutations) {
+function cleanupRemovedWebviews(mutations) {
 	Object.keys(mobileViewState).forEach(function(appID) {
 		var state = mobileViewState[appID];
 		if (state.guest.isConnected) return;
@@ -1356,6 +1441,8 @@ var cleanupObserver = new MutationObserver(function(mutations) {
 						delete pageDrawStarts[id];
 						if (window.__libroPageDraw) window.__libroPageDraw.close(id);
 						delete pageToolState[id];
+						delete pageToolNonces[id];
+						delete pageToolSubmitting[id];
 						delete mobileViewState[id];
 						delete mobileViewportOrientation[id];
 					}
@@ -1378,13 +1465,14 @@ var cleanupObserver = new MutationObserver(function(mutations) {
 					delete pageDrawStarts[id];
 					if (window.__libroPageDraw) window.__libroPageDraw.close(id);
 					delete pageToolState[id];
+					delete pageToolNonces[id];
+					delete pageToolSubmitting[id];
 					delete mobileViewState[id];
 					delete mobileViewportOrientation[id];
 				}
 			});
 		});
-	});
-cleanupObserver.observe(document.body, { childList: true, subtree: true });
+	}
 
 function syncBrowserFallbackFrames(root) {
 	var scope = root && root.querySelectorAll ? root : document;
@@ -1557,13 +1645,5 @@ window.__libroNavigateAddress = function(appID, value) {
 	return true;
 };
 syncBrowserFallbackFrames(document);
-var runtimeFrameObserver = new MutationObserver(function(mutations) {
-	mutations.forEach(function(mutation) {
-		mutation.addedNodes.forEach(function(node) {
-			syncBrowserFallbackFrames(node);
-		});
-	});
-});
-runtimeFrameObserver.observe(document.body, { childList: true, subtree: true });
 })();
 `

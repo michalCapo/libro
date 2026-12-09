@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, session, ipcMain, clipboard, webContents, WebContentsView, nativeImage, powerMonitor, nativeTheme, shell } = require('electron')
+const { app, BrowserWindow, Menu, session, ipcMain, clipboard, webContents, WebContentsView, nativeImage, powerMonitor, nativeTheme, shell, dialog } = require('electron')
 const { spawn } = require('child_process')
 const url = require('url')
 const fs = require('fs')
@@ -42,6 +42,15 @@ if (process.platform === 'windows') {
 
 const port = process.env.LIBRO_PORT || (instance ? '8101' : '8100')
 const serverURL = `http://localhost:${port}`
+const serverOrigin = new URL(serverURL).origin
+// Libro's server accepts only requests that carry this secret, sent only to
+// Libro's exact host and port. Libro passes it; a server this window starts
+// itself gets a new one; an already-running holder shares it over local control.
+const envAuthSecret = /^[0-9a-f]{64}$/.test(process.env.LIBRO_AUTH || '') ? process.env.LIBRO_AUTH : ''
+let authSecret = envAuthSecret || require('crypto').randomBytes(32).toString('hex')
+delete process.env.LIBRO_AUTH
+const webviewPreloadPath = path.join(__dirname, 'webview-preload.js')
+const webviewIsolatedWorldId = 1
 
 let goProcess = null
 let mainWindow = null
@@ -258,17 +267,22 @@ function ensureDevtoolsOverlay(targetId, bounds) {
   return { target, devtools: entry.view.webContents, entry }
 }
 
-const allowedPermissions = new Set([
-  'media',
-  'display-capture',
-  'fullscreen',
-  'clipboard-read',
-  'clipboard-sanitized-write',
-  'notifications',
-  'idle-detection',
-  'pointerLock',
-  'openExternal',
-])
+// Libro's own page may use these, for example the microphone for dictation.
+const libroPermissions = new Set(['media', 'fullscreen', 'clipboard-read', 'clipboard-sanitized-write', 'notifications', 'pointerLock'])
+// Harmless for any page.
+const pagePermissions = new Set(['fullscreen', 'pointerLock', 'clipboard-sanitized-write'])
+// Other pages get these only after the user allows them for that site.
+const askedPermissions = new Set(['media', 'display-capture', 'clipboard-read', 'notifications', 'idle-detection'])
+const permissionLabels = {
+  media: 'use your camera and microphone',
+  'display-capture': 'share your screen',
+  'clipboard-read': 'read your clipboard',
+  notifications: 'show notifications',
+  'idle-detection': 'know when you are idle',
+}
+// Answers per site and permission while Libro runs; pending coalesces concurrent prompts.
+const permissionDecisions = new Map()
+const permissionPending = new Map()
 
 // Programs and launchers would run instead of opening, so only plain files open.
 const runnableExtensions = new Set([
@@ -317,8 +331,66 @@ async function openLink(target) {
   return shell.openPath(file)
 }
 
-function isAllowedPermission(permission) {
-  return allowedPermissions.has(permission)
+function originOf(value) {
+  try { return new URL(String(value || '')).origin } catch (err) { return '' }
+}
+
+function hasProtocol(value, protocols) {
+  try { return protocols.includes(new URL(String(value || '')).protocol) } catch (err) { return false }
+}
+
+function isWebURL(value) {
+  return hasProtocol(value, ['http:', 'https:'])
+}
+
+// IPC calls count only from Libro's own page, not from frames inside it.
+function isMainFrameSender(event) {
+  return !!mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === mainWindow.webContents.mainFrame
+}
+
+function isLibroPage(contents, origin) {
+  return origin === serverOrigin && !!contents && contents === mainWindow?.webContents
+}
+
+function permissionAllowed(contents, permission, origin) {
+  if (isLibroPage(contents, origin)) return libroPermissions.has(permission)
+  return pagePermissions.has(permission) || permissionDecisions.get(origin + ' ' + permission) === true
+}
+
+// Asks once per site and permission, coalescing concurrent requests.
+async function askPermission(origin, permission) {
+  const key = origin + ' ' + permission
+  if (permissionDecisions.has(key)) return permissionDecisions.get(key)
+  if (permissionPending.has(key)) return permissionPending.get(key)
+  if (!isWebURL(origin) || !mainWindow || mainWindow.isDestroyed()) return false
+  const pending = dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    buttons: ['Allow', 'Block'],
+    defaultId: 1,
+    cancelId: 1,
+    message: `Allow ${origin} to ${permissionLabels[permission] || permission}?`,
+  }).then(({ response }) => {
+    const allowed = response === 0
+    permissionDecisions.set(key, allowed)
+    return allowed
+  }).finally(() => {
+    permissionPending.delete(key)
+  })
+  permissionPending.set(key, pending)
+  return pending
+}
+
+async function requestPermission(contents, permission, details) {
+  if (permission === 'openExternal') return hasProtocol(details?.externalURL, ['http:', 'https:', 'mailto:'])
+  const origin = originOf(details?.requestingUrl || contents?.getURL())
+  if (permissionAllowed(contents, permission, origin)) return true
+  if (isLibroPage(contents, origin) || !askedPermissions.has(permission)) return false
+  return askPermission(origin, permission)
+}
+
+// A webview may show web pages and local files, nothing that runs code in Libro.
+function webviewSourceAllowed(src) {
+  return !src || src === 'about:blank' || hasProtocol(src, ['http:', 'https:', 'file:', 'data:'])
 }
 
 function getSupportedBrowserUserAgent() {
@@ -490,6 +562,9 @@ const webviewKeyboardPassthrough = new Map()
 // Insert mode the user chose (I key or toolbar button). It stays on when focus
 // leaves a text field, so canvas apps such as VNC get every key.
 const webviewExplicitInsert = new Map()
+// Any page can write to its console, so focus messages count only with the
+// key of Libro's script in that webview (see browser.go).
+const webviewMessageKeys = new Map()
 const shortcutEventDedup = new Map()
 
 // Saved workspace bindings must win over shortcuts in guest pages.
@@ -544,7 +619,7 @@ function findGoBinary() {
 function startGoServer() {
   const bin = findGoBinary()
   goProcess = spawn(bin, ['--no-desktop'], {
-    env: { ...process.env },
+    env: { ...process.env, LIBRO_AUTH: authSecret },
     stdio: 'inherit',
   })
   goProcess.on('error', (err) => {
@@ -612,6 +687,51 @@ function isServerRunning() {
   })
 }
 
+function controlConfigDir() {
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Application Support')
+  if (process.platform === 'win32') return process.env.AppData || app.getPath('appData')
+  return process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config')
+}
+
+// When Electron connects to an already-running holder (e.g. `npm start`), ask
+// the authenticated local control endpoint for the holder's front-auth secret.
+function fetchRunningAuthSecret() {
+  return new Promise((resolve) => {
+    const base = path.join(controlConfigDir(), 'libro')
+    const dir = instance ? path.join(base, 'instances', instance) : base
+    let conn
+    try {
+      conn = JSON.parse(fs.readFileSync(path.join(dir, `backend-control-${port}.json`), 'utf8'))
+    } catch (err) {
+      resolve('')
+      return
+    }
+    if (!conn || !Number.isInteger(conn.port) || conn.port < 1 || conn.port > 65535 || typeof conn.token !== 'string' || conn.token.length !== 64) {
+      resolve('')
+      return
+    }
+    const body = JSON.stringify({ action: 'auth-secret' })
+    const req = http.request({
+      hostname: '127.0.0.1', port: conn.port, path: '/', method: 'POST', timeout: 3000,
+      headers: { 'Authorization': `Bearer ${conn.token}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+    }, (res) => {
+      let data = ''
+      res.setEncoding('utf8')
+      res.on('data', chunk => { if (data.length < 65536) data += chunk })
+      res.on('end', () => {
+        try {
+          const parsed = JSON.parse(data)
+          const secret = parsed?.result?.secret || ''
+          resolve(/^[0-9a-f]{64}$/.test(secret) ? secret : '')
+        } catch (err) { resolve('') }
+      })
+    })
+    req.on('error', () => resolve(''))
+    req.on('timeout', () => { req.destroy(); resolve('') })
+    req.end(body)
+  })
+}
+
 function waitForServer(retries = 50) {
   return new Promise((resolve, reject) => {
     let attempt = 0
@@ -647,7 +767,7 @@ function registerLibroWebviewPreload(libroSession) {
     libroSession.registerPreloadScript({
       id,
       type: 'frame',
-      filePath: path.join(__dirname, 'webview-preload.js'),
+      filePath: webviewPreloadPath,
     })
     webviewPreloadRegistered.add(libroSession)
   } catch (err) {
@@ -671,7 +791,7 @@ async function flushLibroSessionData() {
 }
 
 ipcMain.handle('libro-focus-workspace', (event) => {
-  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents) return
+  if (!isMainFrameSender(event)) return
   mainWindow.webContents.focus()
 })
 
@@ -703,25 +823,25 @@ function configureLibroSession(libroSession) {
     callback({ cancel: blocksLocalFileRead(details) })
   })
 
-  // Allow embedded browser apps to use media devices and related browser APIs.
-  // Teams relies on `media` for microphone/camera/speaker access and
-  // `display-capture` for screen sharing.
+  // Embedded apps such as Teams need the camera, microphone and screen
+  // sharing; the user allows them per site.
   libroSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-    callback(isAllowedPermission(permission))
+    requestPermission(webContents, permission, details).then(callback, () => callback(false))
   })
 
-  libroSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
-    return isAllowedPermission(permission)
+  libroSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    return permissionAllowed(webContents, permission, originOf(requestingOrigin))
   })
 
-  libroSession.setDevicePermissionHandler((details) => {
-    return true
-  })
+  // USB, serial and HID devices stay closed to pages.
+  libroSession.setDevicePermissionHandler(() => false)
 
   libroSession.setDisplayMediaRequestHandler((request, callback) => {
-    // Let Chromium use the system picker when available. If it falls back to
-    // this handler, grant the requesting tab/window for app-based screen share.
-    callback({ video: request.frame })
+    // Chromium uses the system picker when there is one. Otherwise the
+    // requesting page may share its own frame once the user allows it.
+    askPermission(originOf(request.securityOrigin || request.frame?.url), 'display-capture').then((allowed) => {
+      callback(allowed && request.frame ? { video: request.frame } : {})
+    }, () => callback({}))
   }, { useSystemPicker: true })
 }
 
@@ -742,8 +862,34 @@ function createWindow() {
     },
   })
 
-  mainWindow.webContents.on('will-attach-webview', (_event, preferences, params) => {
+  mainWindow.webContents.on('will-attach-webview', (event, preferences, params) => {
+    // Webview pages get only Libro's own preload and safe settings.
+    for (const name of ['preload', 'preloadURL']) {
+      if (!preferences[name]) continue
+      let file = ''
+      try { file = String(preferences[name]).startsWith('file:') ? url.fileURLToPath(preferences[name]) : String(preferences[name]) } catch (err) {}
+      if (!file || path.resolve(file) !== webviewPreloadPath) delete preferences[name]
+    }
+    preferences.nodeIntegration = false
+    preferences.nodeIntegrationInSubFrames = false
+    preferences.contextIsolation = true
+    preferences.webSecurity = true
+    if (!webviewSourceAllowed(params.src)) {
+      event.preventDefault()
+      return
+    }
     configureLibroSession(session.fromPartition(params.partition || preferences.partition))
+  })
+
+  // The window shows only Libro; links to other sites open in the default browser.
+  mainWindow.webContents.on('will-navigate', (event, target) => {
+    if (originOf(target) === serverOrigin) return
+    event.preventDefault()
+    if (isWebURL(target)) shell.openExternal(target).catch(() => {})
+  })
+  mainWindow.webContents.setWindowOpenHandler(({ url: target }) => {
+    if (isWebURL(target)) shell.openExternal(target).catch(() => {})
+    return { action: 'deny' }
   })
 
   // Dictation records in the trusted workspace, not in an embedded web page.
@@ -751,6 +897,16 @@ function createWindow() {
 
   if (!instance) mainWindow.maximize()
   mainWindow.show()
+
+  // Attach the auth secret only on requests to Libro's exact host and port,
+  // never as a host-wide cookie that other localhost ports could read.
+  mainWindow.webContents.session.webRequest.onBeforeSendHeaders(
+    { urls: [`http://localhost:${port}/*`, `ws://localhost:${port}/*`] },
+    (details, callback) => {
+      const requestHeaders = { ...details.requestHeaders, 'X-Libro-Auth': authSecret }
+      callback({ requestHeaders })
+    },
+  )
 
   mainWindow.loadURL(serverURL).catch((err) => {
     if (err && err.code === 'ERR_ABORTED') return
@@ -760,20 +916,33 @@ function createWindow() {
   mainWindow.on('close', requestQuit)
 
   ipcMain.on('libro-browser-mode', (event, targetId, mode) => {
-    if (event.sender !== mainWindow?.webContents || (mode !== 'insert' && mode !== 'normal')) return
+    if (!isMainFrameSender(event) || (mode !== 'insert' && mode !== 'normal')) return
     const target = webContents.fromId(Number(targetId))
     if (!target || target.isDestroyed() || target.getType() !== 'webview') return
     setExplicitBrowserMode(target, mode)
   })
 
   ipcMain.on('libro-workspace-shortcuts', (event, bindings) => {
-    if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) return
+    if (!isMainFrameSender(event)) return
     if (!Array.isArray(bindings) || !bindings.every(binding => typeof binding === 'string')) return
     workspaceShortcuts = new Set(bindings.filter(Boolean))
   })
 
-  // Renderer signals that user confirmed close (or no apps were running)
-  ipcMain.on('libro-force-close', () => {
+  // Runs Libro's guest script in an isolated V8 world so page scripts cannot
+  // inspect or monkey-patch nonces, message keys, console.log or tool handlers.
+  ipcMain.handle('libro-webview-exec', async (event, targetId, code, options) => {
+    if (!isMainFrameSender(event) || typeof code !== 'string') throw new Error('Invalid sender')
+    const target = withWebContents(targetId)
+    if (!target || target.getType() !== 'webview' || target.hostWebContents !== event.sender) throw new Error('Invalid browser')
+    const key = options && typeof options.messageKey === 'string' ? options.messageKey : ''
+    if (/^[0-9a-f]{32}$/.test(key) && !webviewMessageKeys.has(target.id)) {
+      webviewMessageKeys.set(target.id, key)
+    }
+    return target.executeJavaScriptInIsolatedWorld(webviewIsolatedWorldId, [{ code }], !!(options && options.userGesture))
+  })
+
+  ipcMain.on('libro-force-close', (event) => {
+    if (!isMainFrameSender(event)) return
     quitApp().catch((err) => {
       console.error('Failed to quit cleanly:', err.message)
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.destroy()
@@ -782,7 +951,7 @@ function createWindow() {
 
   // An agent asked to restart Libro, for example after installing a new build.
   ipcMain.on('libro-restart', (event) => {
-    if (event.sender !== mainWindow?.webContents) return
+    if (!isMainFrameSender(event)) return
     app.relaunch()
     quitApp().catch((err) => {
       console.error('Failed to restart cleanly:', err.message)
@@ -790,8 +959,8 @@ function createWindow() {
     })
   })
 
-  ipcMain.on('libro-toggle-devtools', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return
+  ipcMain.on('libro-toggle-devtools', (event) => {
+    if (!isMainFrameSender(event)) return
     const contents = mainWindow.webContents
     if (contents.isDevToolsOpened()) {
       contents.closeDevTools()
@@ -803,8 +972,8 @@ function createWindow() {
     contents.openDevTools({ mode: 'detach', activate: false })
   })
 
-  ipcMain.on('libro-toggle-maximize', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return
+  ipcMain.on('libro-toggle-maximize', (event) => {
+    if (!isMainFrameSender(event)) return
     if (mainWindow.isMaximized()) {
       mainWindow.unmaximize()
       return
@@ -813,6 +982,7 @@ function createWindow() {
   })
 
   ipcMain.on('libro-open-webview-devtools', (event, targetId, bounds, panel) => {
+    if (!isMainFrameSender(event)) return
     const pair = ensureDevtoolsOverlay(targetId, bounds)
     if (!pair) return
     try {
@@ -829,6 +999,7 @@ function createWindow() {
   })
 
   ipcMain.on('libro-close-webview-devtools', (event, targetId) => {
+    if (!isMainFrameSender(event)) return
     const target = withWebContents(targetId)
     if (!target) return
     try {
@@ -839,6 +1010,7 @@ function createWindow() {
   })
 
   ipcMain.on('libro-inspect-webview-element', (event, targetId, bounds, x, y) => {
+    if (!isMainFrameSender(event)) return
     const pair = ensureDevtoolsOverlay(targetId, bounds)
     if (!pair) return
     try {
@@ -857,6 +1029,7 @@ function createWindow() {
   })
 
   ipcMain.on('libro-update-webview-devtools-bounds', (event, targetId, bounds) => {
+    if (!isMainFrameSender(event)) return
     const target = withWebContents(targetId)
     const entry = target ? devtoolsOverlays.get(target.id) : null
     if (!entry || !entry.opened || !target.isDevToolsOpened()) return
@@ -864,42 +1037,40 @@ function createWindow() {
   })
 
   ipcMain.handle('libro-capture-page-area', async (event, targetId, area) => {
-    if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Invalid sender')
+    if (!isMainFrameSender(event)) throw new Error('Invalid sender')
     const target = withWebContents(targetId)
     if (!target || target.hostWebContents !== event.sender) throw new Error('Invalid browser')
     return require('./page-area').capturePageArea(target, area)
   })
 
   ipcMain.handle('libro-save-page-tool-images', async (event, targetId, images) => {
-    if (event.sender !== mainWindow?.webContents || event.senderFrame !== mainWindow.webContents.mainFrame) throw new Error('Invalid sender')
+    if (!isMainFrameSender(event)) throw new Error('Invalid sender')
     const target = withWebContents(targetId)
     if (!target || target.hostWebContents !== event.sender) throw new Error('Invalid browser')
     return require('./page-area').pageToolImages(images)
   })
 
   ipcMain.handle('libro-open-link', (event, target) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) return 'Invalid sender'
+    if (!isMainFrameSender(event)) return 'Invalid sender'
     return openLink(target)
   })
 
   ipcMain.on('libro-copy-clipboard', (event, text) => {
-    if (text) {
-      clipboard.writeText(text).catch((err) => {
-        console.error('Failed to copy to clipboard:', err.message)
-      })
+    if (isMainFrameSender(event) && typeof text === 'string' && text) {
+      clipboard.writeText(text)
     }
   })
 
-  ipcMain.on('libro-zoom-in', () => {
-    adjustMainWindowZoom('in')
+  ipcMain.on('libro-zoom-in', (event) => {
+    if (isMainFrameSender(event)) adjustMainWindowZoom('in')
   })
 
-  ipcMain.on('libro-zoom-out', () => {
-    adjustMainWindowZoom('out')
+  ipcMain.on('libro-zoom-out', (event) => {
+    if (isMainFrameSender(event)) adjustMainWindowZoom('out')
   })
 
-  ipcMain.on('libro-zoom-reset', () => {
-    adjustMainWindowZoom('reset')
+  ipcMain.on('libro-zoom-reset', (event) => {
+    if (isMainFrameSender(event)) adjustMainWindowZoom('reset')
   })
 
   mainWindow.on('closed', () => {
@@ -921,15 +1092,18 @@ app.on('web-contents-created', (event, contents) => {
       contents.setUserAgent(supportedUA)
     }
 
-    // Track input focus state via console messages from the injected browserShortcutsScript.
+    // Track input focus state via console messages from the injected browser shortcuts script.
     // This lets the main process know whether to intercept plain keys (j/k/h/l etc.)
     // or let them through to text input fields.
     contents.on('console-message', (details, level, legacyMessage) => {
       // Electron 44 passes the message details as the first argument. Keep
       // the legacy argument fallback for older Electron runtimes.
-      const message = typeof details?.message === 'string'
+      const text = typeof details?.message === 'string'
         ? details.message
         : typeof legacyMessage === 'string' ? legacyMessage : ''
+      const key = webviewMessageKeys.get(contents.id)
+      if (!key || !text.endsWith(':' + key)) return
+      const message = text.slice(0, -key.length - 1)
       if (message === '__libro:passthrough') {
         webviewKeyboardPassthrough.set(contents.id, true)
         webviewInputFocused.set(contents.id, true)
@@ -955,6 +1129,7 @@ app.on('web-contents-created', (event, contents) => {
       webviewInputFocused.set(contents.id, false)
       webviewKeyboardPassthrough.delete(contents.id)
       webviewExplicitInsert.delete(contents.id)
+      webviewMessageKeys.delete(contents.id)
       setWebviewBrowserMode('normal')
     })
     contents.on('destroyed', () => {
@@ -962,6 +1137,7 @@ app.on('web-contents-created', (event, contents) => {
       webviewBrowserMode.delete(contents.id)
       webviewKeyboardPassthrough.delete(contents.id)
       webviewExplicitInsert.delete(contents.id)
+      webviewMessageKeys.delete(contents.id)
       destroyDevtoolsOverlay(contents.id)
     })
 
@@ -980,12 +1156,10 @@ app.on('web-contents-created', (event, contents) => {
           }
         }
       }
-      if (mainWindow) {
-        const nextUrl = url || ''
-        const safeUrl = nextUrl.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+      if (mainWindow && isWebURL(url)) {
         mainWindow.webContents.executeJavaScript(`
-          if (window.__libroOpenNewTab) window.__libroOpenNewTab('${safeUrl}');
-        `)
+          if (window.__libroOpenNewTab) window.__libroOpenNewTab(${JSON.stringify(url)});
+        `).catch(() => {})
       }
       return { action: 'deny' }
     })
@@ -1285,7 +1459,7 @@ app.on('web-contents-created', (event, contents) => {
 
     // Browser vim-style keys (j/k/h/l/g/G) for webview scrolling.
     // Handled here in the main process so they work even while the page is loading,
-    // before the guest-injected browserShortcutsScript is active.
+    // before the guest-injected browser shortcuts script is active.
     if (isWebview && !input.meta && !input.control && !input.alt && !webviewInputFocused.get(contents.id) && webviewBrowserMode.get(contents.id) !== 'insert') {
       // Shift+G = scroll to bottom
       if (input.shift && key === 'g') {
@@ -1344,6 +1518,9 @@ app.on('ready', async () => {
       app.quit()
       return
     }
+  } else if (!envAuthSecret) {
+    const runningSecret = await fetchRunningAuthSecret()
+    if (runningSecret) authSecret = runningSecret
   }
   createWindow()
   powerMonitor.on('resume', refreshTerminalFramesAfterResume)

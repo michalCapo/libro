@@ -17,6 +17,9 @@ function harness(t, electron = true) {
   const context = dom.getInternalVMContext()
   context.libroElectron = electron
   context.initWebview = node => initialized.push(node.getAttribute('data-webview-app'))
+  // The page observer also cleans up and syncs fallback frames; those live outside this slice.
+  context.cleanupRemovedWebviews = () => {}
+  context.syncBrowserFallbackFrames = () => {}
   vm.runInContext(code, context)
   return { document: dom.window.document, initialized }
 }

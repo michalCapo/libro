@@ -39,7 +39,7 @@ async function harness(options = {}) {
       async decodeAudioData() { return {getChannelData:() => new Float32Array(16000).fill(options.silent ? 0 : 0.2)} }
       async close() {}
     },
-    MutationObserver:class { constructor(callback) { mutation = callback } observe() {} },
+    MutationObserver:class { constructor(callback) { mutation = callback } observe() {} disconnect() {} },
     async fetch(url, init) {
       calls.requests.push({url, ...init})
       if (url === '/voice/status') return {ok:true, json:async () => options.status || {state:'ready'}}

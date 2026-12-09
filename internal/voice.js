@@ -42,7 +42,17 @@
 
   const valid = attempt => attempt.project === window.__libroActiveProject && attempt.target?.available();
 
+  // The page is watched only while a recording has a target, so terminal output
+  // and other page changes cost nothing the rest of the time.
+  const targetWatch = new MutationObserver(() => { if (current?.target && !valid(current)) cancel(); });
+  function watchTarget() {
+    const root = document.getElementById('libro-workspace');
+    if (current?.target && root) targetWatch.observe(root, {subtree:true, childList:true, attributes:true, attributeFilter:['aria-hidden']});
+    else targetWatch.disconnect();
+  }
+
   function render() {
+    watchTarget();
     const shortcut = window.libroWorkspace?.shortcutFor('voice') || '';
     const active = !!current;
     const state = active ? current.state : 'ready';
@@ -202,7 +212,6 @@
   // Refocusing a browser input after insertion can blur the host renderer.
   window.addEventListener('blur', () => { if (current?.state !== 'inserting') cancel(); });
   document.addEventListener('visibilitychange', () => { if (document.hidden) cancel(); });
-  new MutationObserver(() => { if (current?.target && !valid(current)) cancel(); }).observe(document.getElementById('libro-workspace'), {subtree:true, childList:true, attributes:true, attributeFilter:['aria-hidden']});
   window.libroVoice = {toggle, cancel, poll, refresh:render};
   void poll();
 })();

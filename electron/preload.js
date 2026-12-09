@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('libroElectron', {
   toggleMaximize: function () {
     ipcRenderer.send('libro-toggle-maximize')
   },
+  execWebview: function (webContentsId, code, options) {
+    return ipcRenderer.invoke('libro-webview-exec', webContentsId, code, options)
+  },
   setBrowserMode: function (webContentsId, mode) {
     ipcRenderer.send('libro-browser-mode', webContentsId, mode)
   },

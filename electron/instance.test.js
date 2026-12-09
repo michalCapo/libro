@@ -9,7 +9,7 @@ const setup = source.slice(source.indexOf('const instance ='), source.indexOf('l
 function profile(env) {
   const result = {}
   vm.runInNewContext(setup, {
-    process: { env, platform: 'linux' }, path,
+    process: { env, platform: 'linux' }, path, URL, require, __dirname,
     app: {
       getPath: () => '/config',
       setPath: (key, value) => { result[key] = value },

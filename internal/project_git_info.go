@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"time"
 
 	r "github.com/michalCapo/g-sui/ui"
 )
@@ -25,6 +26,9 @@ var projectGitInfoCache = struct {
 
 // A pending refresh already covers every later request.
 var projectGitRefreshRequests = make(chan struct{}, 1)
+
+// projectGitRefreshInterval is the shortest time between two sidebar Git refreshes.
+const projectGitRefreshInterval = 2 * time.Second
 
 func requestProjectGitRefresh() {
 	select {
@@ -66,6 +70,13 @@ func cachedProjectGitInfo(path string) projectGitInfo {
 		return info
 	}
 	return readProjectGitInfo(path)
+}
+
+// cachedGitWorktrees returns the saved worktrees of a project without running Git.
+func cachedGitWorktrees(path string) []Worktree {
+	projectGitInfoCache.Lock()
+	defer projectGitInfoCache.Unlock()
+	return projectGitInfoCache.items[path].Worktrees
 }
 
 // refreshProjectGitInfo reads Git again and reports whether anything changed.
@@ -136,12 +147,22 @@ func markGitRepos(state *AppState, paths []string) {
 func startProjectGitRefresh(app *r.App) context.CancelFunc {
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
+		var last time.Time
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-projectGitRefreshRequests:
 			}
+			// A burst of actions runs Git once; requests meanwhile join the next refresh.
+			if wait := projectGitRefreshInterval - time.Since(last); wait > 0 {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(wait):
+				}
+			}
+			last = time.Now()
 			backendActionMu.Lock()
 			state := sm.Get(backendSessionID())
 			paths, plain := gitProjectPaths(state), plainProjectPaths(state)

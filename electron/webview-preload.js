@@ -20,7 +20,19 @@ try {
         'keydown', 'keypress', 'keyup', 'beforeinput', 'input', 'paste', 'copy', 'cut',
         'compositionstart', 'compositionupdate', 'compositionend', 'focus', 'blur', 'focusin', 'focusout']
       pageToolEvents.forEach((type) => {
-        window.addEventListener(type, (event) => { if (window.__libroPageToolGuard) window.__libroPageToolGuard(event) }, true)
+        window.addEventListener(type, (event) => {
+          if (window.__libroPageToolGuard) { window.__libroPageToolGuard(event); return }
+          // When page tools run in Electron's isolated world, this marker freezes
+          // page listeners without exposing any page-tool function or secret to the page.
+          if (document.documentElement && document.documentElement.hasAttribute('data-libro-page-tool-frozen')) {
+            const path = typeof event.composedPath === 'function' ? event.composedPath() : []
+            if (path.some((node) => node && node.getAttribute && node.getAttribute('data-libro-page-tool') === '1')) return
+            // Use stopPropagation (not stopImmediatePropagation) so Libro's own
+            // isolated-world window listeners still handle hover, drag and Escape.
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        }, true)
       })
       window.__libroPageToolEarly = true
 

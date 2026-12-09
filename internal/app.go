@@ -457,6 +457,10 @@ func expandUserPath(path string) string {
 	return path
 }
 
+// projectLookupSkip names folders of dependencies, builds and system data that
+// hold many folders but never a project; the search does not walk them.
+var projectLookupSkip = map[string]bool{"node_modules": true, "vendor": true, "dist": true, "build": true, "target": true, "Library": true}
+
 func projectDirLookup(ctx context.Context, query string) []projectDirLookupMatch {
 	query = strings.TrimSpace(query)
 	if query == "" || ctx.Err() != nil {
@@ -542,7 +546,8 @@ func projectDirLookup(ctx context.Context, query string) []projectDirLookupMatch
 			}
 			name := d.Name()
 			if path != root && d.IsDir() {
-				if strings.HasPrefix(name, ".") || name == "node_modules" || name == "vendor" || name == "dist" || name == "build" {
+				// Hidden folders such as .cache, .local, .npm and .cargo are skipped too.
+				if strings.HasPrefix(name, ".") || projectLookupSkip[name] || name == "pkg" && filepath.Base(filepath.Dir(path)) == "go" {
 					return filepath.SkipDir
 				}
 				depth := len(strings.Split(strings.Trim(filepath.Clean(path), string(os.PathSeparator)), string(os.PathSeparator))) - rootDepth
@@ -561,6 +566,64 @@ func projectDirLookup(ctx context.Context, query string) []projectDirLookupMatch
 		})
 	}
 	return out
+}
+
+// withProjectDir puts the project folder into a command template as a literal
+// shell value whether __dir__ is unquoted, single-quoted, or double-quoted,
+// so a folder name can never execute shell substitutions or split arguments.
+func withProjectDir(command, dir string) string {
+	const token = "__dir__"
+	if !strings.Contains(command, token) {
+		return command
+	}
+	quoted := components.ShellQuote(dir)
+	var out strings.Builder
+	out.Grow(len(command) + len(quoted))
+	inSingle, inDouble, escaped := false, false, false
+	for i := 0; i < len(command); {
+		if escaped {
+			out.WriteByte(command[i])
+			escaped = false
+			i++
+			continue
+		}
+		if !inSingle && command[i] == '\\' {
+			out.WriteByte(command[i])
+			escaped = true
+			i++
+			continue
+		}
+		if !inSingle && !inDouble && (strings.HasPrefix(command[i:], `"`+token+`"`) || strings.HasPrefix(command[i:], `'`+token+`'`)) {
+			out.WriteString(quoted)
+			i += len(token) + 2
+			continue
+		}
+		if strings.HasPrefix(command[i:], token) {
+			switch {
+			case inDouble:
+				out.WriteByte('"')
+				out.WriteString(quoted)
+				out.WriteByte('"')
+			case inSingle:
+				out.WriteByte('\'')
+				out.WriteString(quoted)
+				out.WriteByte('\'')
+			default:
+				out.WriteString(quoted)
+			}
+			i += len(token)
+			continue
+		}
+		ch := command[i]
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+		} else if ch == '"' && !inSingle {
+			inDouble = !inDouble
+		}
+		out.WriteByte(ch)
+		i++
+	}
+	return out.String()
 }
 
 func fuzzyMatchPath(text, query string) bool {
@@ -665,6 +728,22 @@ func loopbackHostOnly(next http.Handler) http.Handler {
 	})
 }
 
+// frameGuard keeps other sites from showing Libro in a frame, where a page
+// could trick the user into clicking its controls.
+func frameGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch req.Header.Get("Sec-Fetch-Dest") {
+		case "iframe", "frame", "embed", "object":
+			if site := req.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+				http.Error(w, "Libro cannot be shown in another site's frame", http.StatusForbidden)
+				return
+			}
+		}
+		w.Header().Add("Content-Security-Policy", "frame-ancestors 'self'")
+		next.ServeHTTP(w, req)
+	})
+}
+
 // RunServer runs the Libro server under the holder (see RunHolder), which
 // keeps the terminals and passes requests on. `serve --check` tells a holder
 // whether this build can replace its server.
@@ -710,9 +789,9 @@ func RunServer(assets embed.FS, args []string) error {
 	app.Title = "Libro"
 	// Slow work shows its own busy state; see beginSwitch in workspace.js.
 	app.Loader = r.LoaderNone
-	// Libro may itself be shown in a frame (e.g. Libro's own browser preview
-	// while developing Libro), so send no X-Frame-Options.
-	app.FrameOptions = "-"
+	// Only Libro's own pages may show it in a frame (see frameGuard). Electron
+	// webviews, such as a browser panel showing a development Libro, are not frames.
+	app.FrameOptions = "SAMEORIGIN"
 	// Files saves send whole text files up to the 1 MB preview limit.
 	app.MessageLimit = func(*http.Request) int64 { return 8 << 20 }
 	if name := os.Getenv("LIBRO_INSTANCE"); name != "" {
@@ -972,7 +1051,7 @@ func RunServer(assets embed.FS, args []string) error {
 			if command == "" {
 				command = components.UserShellBase()
 			}
-			command = strings.ReplaceAll(command, "__dir__", pwd)
+			command = withProjectDir(command, pwd)
 
 			writable := true
 			if val, ok := inputField(in.Writable); ok {
@@ -1647,7 +1726,7 @@ func RunServer(assets embed.FS, args []string) error {
 		return renderPage(state, sid)
 	})
 
-	components.WatchGnomeTheme(func() {
+	stopThemeWatch := components.WatchGnomeTheme(func() {
 		themeMu.Lock()
 		defer themeMu.Unlock()
 		if err := app.Broadcast(trustedResponse(`(function(){if(window.__libroRefreshTerminalThemes)window.__libroRefreshTerminalThemes();})();`)); err != nil {
@@ -1663,7 +1742,7 @@ func RunServer(assets embed.FS, args []string) error {
 	stopGitRefresh := startProjectGitRefresh(app)
 	stopAgentEvents := startAgentEvents(app)
 	backendCleanupMu.Lock()
-	backendCleanup = func() { stopUpdates(); stopGitRefresh(); stopAgentEvents() }
+	backendCleanup = func() { stopUpdates(); stopGitRefresh(); stopAgentEvents(); stopThemeWatch() }
 	backendCleanupMu.Unlock()
 	defer stopBackend()
 	// Terminals that kept running while the server was replaced are adopted.
@@ -1681,7 +1760,7 @@ func RunServer(assets embed.FS, args []string) error {
 	mux := http.NewServeMux()
 	mux.Handle("/_libro/control/", http.StripPrefix("/_libro/control", backendControlHandler(app, token, backendSessionID())))
 	mux.Handle("/_libro/holder", holderCommandHandler(token))
-	mux.Handle("/", loopbackHostOnly(phoneRedirect(app.Handler())))
+	mux.Handle("/", fromHolder(token, loopbackHostOnly(frameGuard(phoneRedirect(app.Handler())))))
 	if err := terminals.call("ready", listener.Addr().String(), nil); err != nil {
 		return err
 	}
@@ -1699,7 +1778,9 @@ func holderCommandHandler(token string) http.Handler {
 		action, err := decodeHolderArgs[string](req)
 		switch {
 		case err == nil && action == "detach":
-			// Running actions finish and no new one starts; the locks are never released.
+			// Stop new actions and wait for every running action (including unlocked
+			// Git/archive/file work) before flushing state and exiting.
+			drainActions()
 			backendActionMu.Lock()
 			repoActionsMu.Lock()
 			stopBackend()

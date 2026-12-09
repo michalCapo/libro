@@ -99,11 +99,11 @@ func TestTerminalKnowsItsPanel(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if output, _ := tm.Logs("app-5"); strings.Contains(output, "panel=app-5 bin=set") {
+		if output, _ := tm.Logs("app-5", 0); strings.Contains(output, "panel=app-5 bin=set") {
 			return
 		}
 		if time.Now().After(deadline) {
-			output, _ := tm.Logs("app-5")
+			output, _ := tm.Logs("app-5", 0)
 			t.Fatalf("terminal environment: %q", output)
 		}
 		time.Sleep(20 * time.Millisecond)

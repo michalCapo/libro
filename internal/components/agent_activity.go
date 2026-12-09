@@ -5,11 +5,13 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -63,6 +65,29 @@ type agentActivity struct {
 	codexSession    string // session ID shown in Codex's title
 	osc             []byte
 	escape, inOSC   bool
+	// The watcher reads the status and session files only after they change.
+	status, session fileWatch
+}
+
+// fileWatch tells whether a small file may have changed since it was last read.
+type fileWatch struct {
+	mu      sync.Mutex
+	size    int64
+	modTime time.Time
+}
+
+// changed records the file's size and time. A file written within the last two
+// seconds counts as changed, because a coarse clock may not show a quick rewrite.
+func (w *fileWatch) changed(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	same := info.Size() == w.size && info.ModTime().Equal(w.modTime)
+	w.size, w.modTime = info.Size(), info.ModTime()
+	return !same || time.Since(info.ModTime()) < 2*time.Second
 }
 
 func prepareAgentActivity(command string) (string, *agentActivity, error) {
@@ -93,7 +118,7 @@ func prepareAgentActivity(command string) (string, *agentActivity, error) {
 	libroMCP := map[string]any{"command": executable, "args": []string{"mcp"}}
 	a := &agentActivity{kind: kind}
 	if kind == "codex" {
-		return agentExitCommand(parts[1] + ` -c 'tui.terminal_title=["run-state","session-id","thread-name","activity"]'` + " -c " + shellQuote("mcp_servers.libro.command="+string(executableJSON)) + " -c " + shellQuote(`mcp_servers.libro.args=["mcp"]`) + " -c " + shellQuote(`mcp_servers.libro.env_vars=["LIBRO_INSTANCE","LIBRO_PORT","LIBRO_APPLICATION_PATH","LIBRO_PANEL_ID"]`) + " -c " + shellQuote("developer_instructions="+string(instructionsJSON)) + parts[2]), a, nil
+		return agentExitCommand(parts[1] + ` -c 'tui.terminal_title=["run-state","session-id","thread-name","activity"]'` + " -c " + ShellQuote("mcp_servers.libro.command="+string(executableJSON)) + " -c " + ShellQuote(`mcp_servers.libro.args=["mcp"]`) + " -c " + ShellQuote(`mcp_servers.libro.env_vars=["LIBRO_INSTANCE","LIBRO_PORT","LIBRO_APPLICATION_PATH","LIBRO_PANEL_ID"]`) + " -c " + ShellQuote("developer_instructions="+string(instructionsJSON)) + parts[2]), a, nil
 	}
 	dir, err := os.MkdirTemp("", "libro-agent-")
 	if err != nil {
@@ -108,21 +133,21 @@ func prepareAgentActivity(command string) (string, *agentActivity, error) {
 	case "claude":
 		hooks := map[string]any{}
 		for event, state := range map[string]string{"UserPromptSubmit": "working", "PreToolUse": "working", "PostToolUse": "working", "PostToolUseFailure": "working", "PermissionRequest": "done", "Stop": "done", "StopFailure": "error", "SessionEnd": "idle", "SessionStart": "idle", "PreCompact": "idle"} {
-			hookCommand := "printf '%s' " + shellQuote(state) + " > " + shellQuote(a.path)
+			hookCommand := "printf '%s' " + ShellQuote(state) + " > " + ShellQuote(a.path)
 			if event == "SessionStart" {
 				// Auto-compaction starts the session again while the task keeps running.
-				hookCommand = `grep -Eq '"source"[[:space:]]*:[[:space:]]*"compact"' ` + shellQuote(filepath.Join(dir, "session")) + " || " + hookCommand
+				hookCommand = `grep -Eq '"source"[[:space:]]*:[[:space:]]*"compact"' ` + ShellQuote(filepath.Join(dir, "session")) + " || " + hookCommand
 			}
 			if event == "PreCompact" {
 				// Manual compaction runs from the prompt. It clears a stale state left by Esc.
 				hookCommand = `if grep -Eq '"trigger"[[:space:]]*:[[:space:]]*"manual"'; then ` + hookCommand + "; fi"
 			}
 			if event == "SessionStart" || event == "UserPromptSubmit" {
-				hookCommand = "cat > " + shellQuote(filepath.Join(dir, "session")) + "; " + hookCommand
+				hookCommand = "cat > " + ShellQuote(filepath.Join(dir, "session")) + "; " + hookCommand
 			}
 			if event == "PreToolUse" {
 				// Matching hooks run in parallel. Use one writer for both states.
-				hookCommand = `if printf '%s' "$hook_input" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"(AskUserQuestion|ExitPlanMode)"'; then s=done; else s=working; fi; printf '%s' "$s" > ` + shellQuote(a.path)
+				hookCommand = `if printf '%s' "$hook_input" | grep -Eq '"tool_name"[[:space:]]*:[[:space:]]*"(AskUserQuestion|ExitPlanMode)"'; then s=done; else s=working; fi; printf '%s' "$s" > ` + ShellQuote(a.path)
 			}
 			if event == "PreToolUse" || event == "PostToolUse" || event == "PostToolUseFailure" || event == "PermissionRequest" {
 				// Subagent tools must not clear a question in the main conversation.
@@ -133,9 +158,9 @@ func prepareAgentActivity(command string) (string, *agentActivity, error) {
 				// watches and unknown kinds do not; if one does, the next prompt or tool sets working again.
 				capture := ""
 				if os.Getenv("LIBRO_DEBUG_HOOKS") != "" {
-					capture = `printf '%s' "$hook_input" > ` + shellQuote(filepath.Join(dir, "stop.json")) + "; "
+					capture = `printf '%s' "$hook_input" > ` + ShellQuote(filepath.Join(dir, "stop.json")) + "; "
 				}
-				hookCommand = `hook_input=$(cat); ` + capture + `if printf '%s' "$hook_input" | tr -d '\n\r' | tr '{' '\n' | grep -E '"type"[[:space:]]*:[[:space:]]*"(shell|subagent)"' | grep -Eq '"status"[[:space:]]*:[[:space:]]*"(running|pending)"'; then s=working; else s=done; fi; printf '%s' "$s" > ` + shellQuote(a.path)
+				hookCommand = `hook_input=$(cat); ` + capture + `if printf '%s' "$hook_input" | tr -d '\n\r' | tr '{' '\n' | grep -E '"type"[[:space:]]*:[[:space:]]*"(shell|subagent)"' | grep -Eq '"status"[[:space:]]*:[[:space:]]*"(running|pending)"'; then s=working; else s=done; fi; printf '%s' "$s" > ` + ShellQuote(a.path)
 			}
 			hooks[event] = []any{map[string]any{"hooks": []any{map[string]any{
 				"type": "command", "command": hookCommand, "timeout": 2,
@@ -147,7 +172,7 @@ func prepareAgentActivity(command string) (string, *agentActivity, error) {
 		})
 		filename, content = "claude.json", string(data)
 		mcpJSON, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"libro": libroMCP}})
-		args = " --settings " + shellQuote(filepath.Join(dir, filename)) + " --mcp-config " + shellQuote(string(mcpJSON)) + " --append-system-prompt " + shellQuote(AgentInstructions)
+		args = " --settings " + ShellQuote(filepath.Join(dir, filename)) + " --mcp-config " + ShellQuote(string(mcpJSON)) + " --append-system-prompt " + ShellQuote(AgentInstructions)
 	case "pi":
 		filename = "pi.mjs"
 		content = `import { writeFileSync } from 'node:fs';
@@ -186,7 +211,7 @@ export default function (pi) {
   pi.on('agent_settled', () => status('done'));
   pi.on('session_shutdown', () => status('idle'));
 }`
-		args = " --extension " + shellQuote(filepath.Join(dir, filename)) + " --append-system-prompt " + shellQuote(AgentInstructions+"\nControl the saved project start command with libro application status|start|restart|stop|logs; see libro application --help. Application actions preserve the user’s active project and thread. Merge or discard this thread with libro thread; see libro thread --help.")
+		args = " --extension " + ShellQuote(filepath.Join(dir, filename)) + " --append-system-prompt " + ShellQuote(AgentInstructions+"\nControl the saved project start command with libro application status|start|restart|stop|logs; see libro application --help. Application actions preserve the user’s active project and thread. Merge or discard this thread with libro thread; see libro thread --help.")
 	case "opencode":
 		filename = "opencode.mjs"
 		content = `import { writeFileSync } from 'node:fs';
@@ -306,6 +331,9 @@ func (s *TerminalSession) watchAgentActivity() {
 			nextTitleRead = now.Add(time.Second)
 		}
 		s.readAgentPrompts()
+		if !s.activity.status.changed(s.activity.path) {
+			continue
+		}
 		if data, err := os.ReadFile(s.activity.path); err == nil {
 			s.setAgentStatus(string(data))
 		}
@@ -316,7 +344,11 @@ func (s *TerminalSession) readAgentSession() {
 	if s.activity == nil || s.activity.dir == "" {
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(s.activity.dir, "session"))
+	path := filepath.Join(s.activity.dir, "session")
+	if !s.activity.session.changed(path) {
+		return
+	}
+	data, err := os.ReadFile(path)
 	var payload struct {
 		SessionID      string `json:"session_id"`
 		Title          string `json:"title"`
@@ -489,7 +521,6 @@ func codexAgentsRunning(home, threadID string) bool {
 	if db == nil {
 		return false
 	}
-	defer func() { _ = db.Close() }()
 	rows, err := db.Query(`SELECT t.rollout_path FROM thread_spawn_edges e JOIN threads t ON t.id = e.child_thread_id WHERE e.parent_thread_id = ? AND e.status = 'open'`, threadID)
 	if err != nil {
 		return false
@@ -497,19 +528,7 @@ func codexAgentsRunning(home, threadID string) bool {
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var path string
-		if rows.Scan(&path) != nil {
-			continue
-		}
-		// Ignore rollouts abandoned mid-turn by a crashed or killed Codex.
-		if info, err := os.Stat(path); err != nil || time.Since(info.ModTime()) > 15*time.Minute {
-			continue
-		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		started := bytes.LastIndex(data, []byte(`"type":"task_started"`))
-		if started > bytes.LastIndex(data, []byte(`"type":"task_complete"`)) && started > bytes.LastIndex(data, []byte(`"type":"turn_aborted"`)) {
+		if rows.Scan(&path) == nil && rolloutTurnRunning(path) {
 			return true
 		}
 	}
@@ -518,17 +537,102 @@ func codexAgentsRunning(home, threadID string) bool {
 	return false
 }
 
-// openCodexStateDB uses the agent's CODEX_HOME, then Libro's, then ~/.codex.
-func openCodexStateDB(home string) *sql.DB {
+// rolloutTurns follows child rollouts, so each check reads only what Codex appended.
+var rolloutTurns = struct {
+	sync.Mutex
+	files map[string]*rolloutTurn
+}{files: make(map[string]*rolloutTurn)}
+
+type rolloutTurn struct {
+	offset  int64
+	running bool
+	seen    time.Time
+}
+
+// rolloutTurnRunning reports whether the rollout's last turn started and has not ended.
+func rolloutTurnRunning(path string) bool {
+	rolloutTurns.Lock()
+	defer rolloutTurns.Unlock()
+	now := time.Now()
+	for old, entry := range rolloutTurns.files {
+		if old != path && now.Sub(entry.seen) > 15*time.Minute {
+			delete(rolloutTurns.files, old)
+		}
+	}
+	// Ignore rollouts abandoned mid-turn by a crashed or killed Codex.
+	info, err := os.Stat(path)
+	if err != nil || now.Sub(info.ModTime()) > 15*time.Minute {
+		delete(rolloutTurns.files, path)
+		return false
+	}
+	turn := rolloutTurns.files[path]
+	if turn == nil || info.Size() < turn.offset {
+		turn = &rolloutTurn{}
+		rolloutTurns.files[path] = turn
+	}
+	turn.seen = now
+	if info.Size() == turn.offset {
+		return turn.running
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.NewSectionReader(file, turn.offset, info.Size()-turn.offset))
+	if err != nil {
+		return turn.running
+	}
+	// A line still being written is read again next time.
+	data = data[:bytes.LastIndexByte(data, '\n')+1]
+	turn.offset += int64(len(data))
+	started := bytes.LastIndex(data, []byte(`"type":"task_started"`))
+	ended := max(bytes.LastIndex(data, []byte(`"type":"task_complete"`)), bytes.LastIndex(data, []byte(`"type":"turn_aborted"`)))
+	if started != ended {
+		turn.running = started > ended
+	}
+	return turn.running
+}
+
+// codexHomeDir is the agent's CODEX_HOME, then Libro's, then ~/.codex.
+func codexHomeDir(home string) string {
 	if home == "" {
 		home = os.Getenv("CODEX_HOME")
 	}
 	if home == "" {
 		userHome, err := os.UserHomeDir()
 		if err != nil {
-			return nil
+			return ""
 		}
 		home = filepath.Join(userHome, ".codex")
+	}
+	return home
+}
+
+// codexStateDBs keeps one read-only connection per Codex home. The folder is
+// checked for a newer state file every few seconds, not on every title read.
+var codexStateDBs = struct {
+	sync.Mutex
+	homes map[string]*codexStateDB
+}{homes: make(map[string]*codexStateDB)}
+
+type codexStateDB struct {
+	path    string
+	db      *sql.DB
+	checked time.Time
+}
+
+// openCodexStateDB returns the shared connection; callers do not close it.
+func openCodexStateDB(home string) *sql.DB {
+	home = codexHomeDir(home)
+	if home == "" {
+		return nil
+	}
+	codexStateDBs.Lock()
+	defer codexStateDBs.Unlock()
+	cached := codexStateDBs.homes[home]
+	if cached != nil && time.Since(cached.checked) < 5*time.Second {
+		return cached.db
 	}
 	// Codex versions its state database file name.
 	paths, _ := filepath.Glob(filepath.Join(home, "state_*.sqlite"))
@@ -539,13 +643,22 @@ func openCodexStateDB(home string) *sql.DB {
 			dbPath, newest = path, info.ModTime()
 		}
 	}
-	if dbPath == "" {
-		return nil
+	if cached != nil && cached.path == dbPath {
+		cached.checked = time.Now()
+		return cached.db
 	}
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(1000)")
-	if err != nil {
-		return nil
+	if cached != nil && cached.db != nil {
+		_ = cached.db.Close()
 	}
+	var db *sql.DB
+	if dbPath != "" {
+		if opened, err := sql.Open("sqlite", "file:"+dbPath+"?mode=ro&_pragma=busy_timeout(1000)"); err == nil {
+			db = opened
+			db.SetMaxIdleConns(1)
+			db.SetConnMaxIdleTime(time.Minute)
+		}
+	}
+	codexStateDBs.homes[home] = &codexStateDB{path: dbPath, db: db, checked: time.Now()}
 	return db
 }
 
@@ -555,17 +668,9 @@ func codexRolloutPath(home, sessionID string, walk bool) string {
 	var path string
 	if db := openCodexStateDB(home); db != nil {
 		_ = db.QueryRow("SELECT rollout_path FROM threads WHERE id = ?", sessionID).Scan(&path)
-		_ = db.Close()
 	}
-	if path != "" || !walk {
+	if home = codexHomeDir(home); path != "" || !walk || home == "" {
 		return path
-	}
-	if home == "" {
-		home = os.Getenv("CODEX_HOME")
-	}
-	if home == "" {
-		userHome, _ := os.UserHomeDir()
-		home = filepath.Join(userHome, ".codex")
 	}
 	_ = filepath.WalkDir(filepath.Join(home, "sessions"), func(candidate string, entry fs.DirEntry, err error) error {
 		if err == nil && !entry.IsDir() && strings.HasSuffix(entry.Name(), "-"+sessionID+".jsonl") {
@@ -666,28 +771,28 @@ func ResumeAgentCommand(command, sessionID, model, effort string) string {
 		if launch == nil {
 			return command
 		}
-		return parts[1] + launch[1] + " --" + launch[2] + " --resume " + shellQuote(sessionID)
+		return parts[1] + launch[1] + " --" + launch[2] + " --resume " + ShellQuote(sessionID)
 	}
 	hasModel, hasEffort := configuredSettings(command, kind)
 	switch kind {
 	case "codex":
 		if model != "" && !hasModel {
-			parts[2] += " -c " + shellQuote("model="+configString(model))
+			parts[2] += " -c " + ShellQuote("model="+configString(model))
 		}
 		if effort != "" && !hasEffort {
-			parts[2] += " -c " + shellQuote("model_reasoning_effort="+configString(effort))
+			parts[2] += " -c " + ShellQuote("model_reasoning_effort="+configString(effort))
 		}
-		return parts[1] + " resume " + shellQuote(sessionID) + parts[2]
+		return parts[1] + " resume " + ShellQuote(sessionID) + parts[2]
 	case "claude":
 		if model != "" && !hasModel {
-			command += " --model " + shellQuote(model)
+			command += " --model " + ShellQuote(model)
 		}
 		if effort != "" && !hasEffort {
-			command += " --effort " + shellQuote(effort)
+			command += " --effort " + ShellQuote(effort)
 		}
-		return command + " --resume " + shellQuote(sessionID)
+		return command + " --resume " + ShellQuote(sessionID)
 	case "pi", "opencode":
-		return command + " --session " + shellQuote(sessionID)
+		return command + " --session " + ShellQuote(sessionID)
 	default:
 		return command
 	}

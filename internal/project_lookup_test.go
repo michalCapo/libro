@@ -31,3 +31,18 @@ func TestProjectLookupCanceled(t *testing.T) {
 		t.Fatalf("canceled lookup returned %+v", matches)
 	}
 }
+
+func TestProjectLookupSkipsDependencyFolders(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	for _, name := range []string{"code/libro-lookup-app", "code/rust/target/libro-lookup-build", "go/pkg/mod/libro-lookup-module", "Library/libro-lookup-cache"} {
+		if err := os.MkdirAll(filepath.Join(home, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	matches := projectDirLookup(context.Background(), "libro-lookup")
+	if len(matches) != 1 || matches[0].Name != "libro-lookup-app" {
+		t.Fatalf("lookup walked dependency folders: %+v", matches)
+	}
+}

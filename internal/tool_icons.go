@@ -19,7 +19,22 @@ import (
 
 var toolIconMu sync.Mutex
 
-// Cache both downloaded icons and failed lookups. Missing icons are retried daily.
+type toolIconEntry struct {
+	icon    string
+	retryAt time.Time
+	loading bool
+}
+
+// toolIcons keeps each icon in memory by disk cache path once read or fetched.
+// Failed lookups remember when the 24-hour negative cache expires so they retry daily.
+var toolIcons = make(map[string]toolIconEntry)
+
+// toolIconWork tracks icon fetches running in the background.
+var toolIconWork sync.WaitGroup
+
+// toolIcon returns a tool's icon without waiting for the network. A missing icon
+// is fetched in the background, and the plugin list refreshes when it arrives.
+// Both downloaded icons and failed lookups are cached; missing icons are retried daily.
 func toolIcon(p Plugin) string {
 	if !configurableTool(p) || p.Removed {
 		return ""
@@ -30,41 +45,71 @@ func toolIcon(p Plugin) string {
 		return ""
 	}
 	file := filepath.Join(dir, "tool-icons", fmt.Sprintf("%x", sha256.Sum256([]byte(source))))
+	now := time.Now()
 	toolIconMu.Lock()
 	defer toolIconMu.Unlock()
-	if data, err := os.ReadFile(file); err == nil {
-		if len(data) > 0 {
-			return string(data)
+	if entry, ok := toolIcons[file]; ok {
+		if entry.icon != "" {
+			return entry.icon
 		}
-		if info, err := os.Stat(file); err == nil && time.Since(info.ModTime()) < 24*time.Hour {
+		if entry.loading || now.Before(entry.retryAt) {
 			return ""
 		}
 	}
-	var icon string
-	if p.Type == AppTypeURL {
-		icon = websiteToolIcon(p.URL)
-	} else {
-		icon = localToolIcon(p.Command)
-		if icon == "" && pluginIDPattern.MatchString(extractBaseCmd(p.Command)) {
-			address := ""
-			if known := lookupTermIcon(p.Command); known != nil {
-				address = known.URL
-			} else {
-				address = discoverTermIconURL(p.Command)
-			}
-			if address != "" {
-				icon = downloadToolIcon(address)
-			}
-		}
+	data, err := os.ReadFile(file)
+	if err == nil && len(data) > 0 {
+		icon := string(data)
+		toolIcons[file] = toolIconEntry{icon: icon}
+		return icon
 	}
-	if os.MkdirAll(filepath.Dir(file), 0700) == nil {
-		_ = os.WriteFile(file, []byte(icon), 0600)
+	if info, statErr := os.Stat(file); statErr == nil && now.Sub(info.ModTime()) < 24*time.Hour {
+		toolIcons[file] = toolIconEntry{retryAt: info.ModTime().Add(24 * time.Hour)}
+		return ""
+	}
+	toolIcons[file] = toolIconEntry{loading: true}
+	toolIconWork.Go(func() {
+		icon := fetchToolIcon(p)
+		if os.MkdirAll(filepath.Dir(file), 0700) == nil {
+			_ = os.WriteFile(file, []byte(icon), 0600)
+		}
+		toolIconMu.Lock()
+		if icon != "" {
+			toolIcons[file] = toolIconEntry{icon: icon}
+		} else {
+			toolIcons[file] = toolIconEntry{retryAt: time.Now().Add(24 * time.Hour)}
+		}
+		toolIconMu.Unlock()
+		if icon != "" {
+			invalidatePlugins()
+		}
+	})
+	return ""
+}
+
+// fetchToolIcon finds a tool's icon on disk or on the web.
+func fetchToolIcon(p Plugin) string {
+	if p.Type == AppTypeURL {
+		return websiteToolIcon(p.URL)
+	}
+	icon := localToolIcon(p.Command)
+	if icon == "" && pluginIDPattern.MatchString(extractBaseCmd(p.Command)) {
+		address := ""
+		if known := lookupTermIcon(p.Command); known != nil {
+			address = known.URL
+		} else {
+			address = discoverTermIconURL(p.Command)
+		}
+		if address != "" {
+			icon = downloadToolIcon(address)
+		}
 	}
 	return icon
 }
 
 func downloadToolIcon(address string) string {
-	client := &http.Client{Timeout: 4 * time.Second}
+	transport := publicTransport(nil)
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Timeout: 4 * time.Second, Transport: transport}
 	res, err := client.Get(address)
 	if err != nil {
 		return ""
@@ -97,6 +142,10 @@ func iconData(data []byte) string {
 func websiteToolIcon(address string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
+	// Only an explicitly local tool host and port may reach non-public IPs.
+	trusted, _ := url.Parse(address)
+	transport := publicTransport(trusted)
+	defer transport.CloseIdleConnections()
 	fetch := func(address string, limit int64) ([]byte, *url.URL) {
 		u, err := url.Parse(address)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
@@ -106,7 +155,7 @@ func websiteToolIcon(address string) string {
 		if err != nil {
 			return nil, nil
 		}
-		client := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		client := &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 || req.URL.User != nil {
 				return fmt.Errorf("invalid icon redirect")
 			}

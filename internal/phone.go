@@ -102,31 +102,21 @@ func registerPhone(app *r.App) {
 	registerWorkspaceAction(app, "phone.thread.finish.preview", func(_ *r.Context, in actionThreadFinishPreviewInput) (r.Result, error) {
 		return clientScript("if(window.libroPhone)libroPhone.preview(props[0],props[1]);", in.Request, finishPreviewReply(backendSessionID(), in.Name, in.Base)), nil
 	})
-	registerWorkspaceAction(app, "phone.thread.finish", func(_ *r.Context, in actionThreadFinishInput) (r.Result, error) {
-		worktreeFinishMu.Lock()
-		defer worktreeFinishMu.Unlock()
+	registerSerialAction(app, "phone.thread.finish", &worktreeFinishMu, func(_ *r.Context, in actionThreadFinishInput) (r.Result, error) {
 		sid := backendSessionID()
 		if !slices.Contains([]string{"merge", "discard", "cleanup"}, in.Method) {
 			return phoneFinished(app, r.Result{}, errors.New("unknown action"), "", "", nil), nil
 		}
-		viewing := sm.Get(sid).ActiveProject
-		info, err := inspectFinishThread(sm.Get(sid), in.Name, in.Base)
+		info, err := inspectThreadUnlocked(sid, in.Name, in.Base)
 		var desktop r.Result
 		var agentMerge map[string]string
 		warning, conflict := "", false
 		if err == nil {
-			desktop, warning, _, conflict, err = finishThread(sid, info, in.Method, in.SourceHead, in.TargetHead, "", "", false)
+			desktop, warning, _, conflict, err = finishThreadMode(sid, info, in.Method, in.SourceHead, in.TargetHead, "", "", false, true)
 		}
 		// A failed merge is offered to the thread's agent, as on the desktop.
 		if conflict {
 			agentMerge = mergeAgentRequest(sid, info, in.Method)
-		}
-		switch state := sm.Get(sid); {
-		case viewing != in.Name && state.ActiveProject != viewing:
-			// Removing a thread opens its project on the desktop; one that showed another workspace returns to it.
-			desktop = r.Merge(desktop, switchToProjectName(sid, viewing))
-		case viewing == in.Name && err == nil:
-			desktop = desktop.Add(trustedResponse("if(window.libroWorkspace)libroWorkspace.threadRemoved();"))
 		}
 		done := "Thread removed"
 		if info.Checkout {
@@ -213,7 +203,7 @@ func startWorkspaceAgent(sid, workspace string, plugin Plugin, command string) (
 	}
 	width := DBDefaultPanelWidth()
 	id := sm.NextAppID()
-	panel := Application{ID: id, TerminalID: id, Type: AppTypeTerminal, PluginID: plugin.ID, Dock: "center", Command: strings.ReplaceAll(command, "__dir__", path), Name: plugin.Name, Width: width, Writable: true}
+	panel := Application{ID: id, TerminalID: id, Type: AppTypeTerminal, PluginID: plugin.ID, Dock: "center", Command: withProjectDir(command, path), Name: plugin.Name, Width: width, Writable: true}
 	sm.mu.Lock()
 	apps := &state.Apps
 	if workspace != state.ActiveProject {
@@ -327,6 +317,7 @@ func phoneThreads(state *AppState) []phoneThread {
 	}
 	sm.mu.RUnlock()
 
+	running := tm.Statuses()
 	threads := []phoneThread{}
 	for _, ws := range open {
 		item := phoneThread{ID: ws.id, Panels: []phonePanel{}}
@@ -347,9 +338,9 @@ func phoneThreads(state *AppState) []phoneThread {
 				if terminal == "" {
 					terminal = app.ID
 				}
-				if tm.IsRunning(terminal) {
+				if status, live := running[terminal]; live {
 					panel.Terminal = terminal
-					panel.Status = tm.AgentStatus(terminal)
+					panel.Status = status
 				}
 			}
 			item.Panels = append(item.Panels, panel)

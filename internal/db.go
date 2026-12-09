@@ -21,6 +21,11 @@ var (
 // InitDB opens (or creates) the instance database and creates tables.
 func InitDB() {
 	dbPath := dbFilePath()
+	// The database holds settings and sessions of this user only; create it
+	// private, so no other account can read it before the first chmod.
+	if file, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0o600); err == nil {
+		_ = file.Close()
+	}
 	var err error
 	db, err = sql.Open("sqlite", dbDSN(dbPath))
 	if err != nil {
@@ -32,10 +37,18 @@ func InitDB() {
 	}
 
 	createTables()
-	if err := os.Chmod(dbPath, 0o600); err != nil {
-		log.Printf("db: failed to restrict permissions on %s: %v", dbPath, err)
-	}
+	restrictDBFiles(dbPath)
 	removeDefaultHomeProject()
+	invalidatePlugins()
+}
+
+// restrictDBFiles keeps the database and its WAL files private to this user.
+func restrictDBFiles(dbPath string) {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := os.Chmod(dbPath+suffix, 0o600); err != nil && !os.IsNotExist(err) {
+			log.Printf("db: failed to restrict permissions on %s: %v", dbPath+suffix, err)
+		}
+	}
 }
 
 // dbDSN turns on foreign keys for every pool connection. The pragma is per
@@ -50,10 +63,12 @@ func dbFilePath() string {
 		log.Printf("db: failed to resolve data dir: %v", err)
 		return "libro.db"
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Printf("db: failed to create data dir %s: %v", dir, err)
 		return filepath.Join(dir, "libro.db")
 	}
+	// Older Libro versions created it readable by everyone.
+	_ = os.Chmod(dir, 0o700)
 	dbPath := filepath.Join(dir, "libro.db")
 	if os.Getenv("LIBRO_INSTANCE") == "" {
 		migrateLegacyDB(dbPath)
@@ -141,7 +156,7 @@ func copyFile(src, dst string) error {
 	}
 	defer func() { _ = in.Close() }()
 
-	out, err := os.Create(dst)
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}

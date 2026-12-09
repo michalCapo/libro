@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -197,79 +198,72 @@ func filesRoot(projectPath string, parents int) string {
 
 func registerFilesActions(app *r.App) {
 	for _, action := range []string{"files.read", "files.open", "files.index", "files.search", "files.navigate", "files.save", "files.create", "files.rename", "files.delete"} {
-		registerWorkspaceAction(app, action, func(_ *r.Context, in actionFilesInput) (r.Result, error) {
+		registerReadAction(app, action, func(_ *r.Context, in actionFilesInput) func() r.Result {
 			sid := inputSID(in.SID)
-			id := in.ID
-			path := in.Path
-			request := in.Request
-			parents := in.Parents
-			if parents < 0 || parents > 1024 {
-				parents = 0
+			if in.Parents < 0 || in.Parents > 1024 {
+				in.Parents = 0
 			}
-			root := filesRoot(sm.GetActiveProjectPath(sid), int(parents))
-			allowed := false
-			for _, a := range sm.Get(sid).Apps {
-				if a.ID == id && a.PluginID == "files" {
-					allowed = true
-					break
-				}
+			active := sm.GetActiveProjectPath(sid)
+			allowed := slices.ContainsFunc(sm.Get(sid).Apps, func(a Application) bool { return a.ID == in.ID && a.PluginID == "files" })
+			reply := func() r.Result {
+				return clientScript("window.libroFiles.receive(props[0]);", filesAction(action, in, active, allowed))
 			}
-			result := fileResult{ID: id, Path: path, Request: request}
-			if allowed && action == "files.open" {
-				file, err := projectFileToOpen(root, path)
-				if err == nil {
-					err = openBrowser(file)
-				}
-				if err != nil {
-					result.Error = err.Error()
-				}
-			} else if allowed {
-				var value fileResult
-				var err error
-				switch action {
-				case "files.navigate":
-					kind := in.Kind
-
-					version := in.Version
-
-					line := in.Line
-
-					column := in.Column
-
-					value, err = navigateProjectFile(sm.GetActiveProjectPath(sid), path, kind, version, int(parents), int(line), int(column))
-				case "files.save":
-					value, err = saveProjectFile(root, path, in.Text, in.Version)
-				case "files.create":
-					err = createProjectEntry(root, path, in.Directory)
-				case "files.rename":
-					err = renameProjectEntry(root, path, in.Target)
-				case "files.delete":
-					err = deleteProjectEntry(root, path)
-				case "files.index", "files.search":
-					query := in.Query
-
-					ignored := in.Ignored
-
-					// Search always targets the active workspace, even after browsing a parent.
-					value, err = searchProjectFiles(sm.GetActiveProjectPath(sid), query, ignored, action == "files.index")
-				default:
-					version := in.Version
-
-					value, err = readProjectFileVersion(root, path, version)
-				}
-				result = value
-				result.ID = id
-				result.Request = request
-				if err != nil {
-					result.Error = err.Error()
-					result.Missing = errors.Is(err, fs.ErrNotExist)
-				}
-			} else {
-				result.Error = "Switch to this project to browse its files"
+			// Edits stay under backendActionMu, so a version check and its write never interleave.
+			if slices.Contains([]string{"files.save", "files.create", "files.rename", "files.delete"}, action) {
+				result := reply()
+				return func() r.Result { return result }
 			}
-			return clientScript("window.libroFiles.receive(props[0]);", result), nil
+			return reply
 		})
 	}
+}
+
+// filesAction runs one files action in the active workspace, read when the action started.
+func filesAction(action string, in actionFilesInput, active string, allowed bool) fileResult {
+	path := in.Path
+	root := filesRoot(active, int(in.Parents))
+	result := fileResult{ID: in.ID, Path: path, Request: in.Request}
+	if !allowed {
+		result.Error = "Switch to this project to browse its files"
+		return result
+	}
+	if action == "files.open" {
+		file, err := projectFileToOpen(root, path)
+		if err == nil {
+			err = openFile(file)
+		}
+		if err != nil {
+			result.Error = err.Error()
+		}
+		return result
+	}
+	var value fileResult
+	var err error
+	switch action {
+	case "files.navigate":
+		value, err = navigateProjectFile(active, path, in.Kind, in.Version, int(in.Parents), int(in.Line), int(in.Column))
+	case "files.save":
+		value, err = saveProjectFile(root, path, in.Text, in.Version)
+	case "files.create":
+		err = createProjectEntry(root, path, in.Directory)
+	case "files.rename":
+		err = renameProjectEntry(root, path, in.Target)
+	case "files.delete":
+		err = deleteProjectEntry(root, path)
+	case "files.index", "files.search":
+		// Search always targets the active workspace, even after browsing a parent.
+		value, err = searchProjectFiles(active, in.Query, in.Ignored, action == "files.index")
+	default:
+		value, err = readProjectFileVersion(root, path, in.Version)
+	}
+	result = value
+	result.ID = in.ID
+	result.Request = in.Request
+	if err != nil {
+		result.Error = err.Error()
+		result.Missing = errors.Is(err, fs.ErrNotExist)
+	}
+	return result
 }
 
 func renderFiles(app Application) *r.Node {

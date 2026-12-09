@@ -135,6 +135,28 @@ func TestFinishThreadDirtyAndConflictPreserveWorktree(t *testing.T) {
 	}
 }
 
+func TestCleanFinishTargetFindsUnfinishedOperations(t *testing.T) {
+	_, root, branch := finishFixture(t)
+	for _, path := range []string{root, branch} {
+		if err := cleanFinishTarget(path); err != nil {
+			t.Fatal(err)
+		}
+		marker, err := worktreeGit(path, "rev-parse", "--git-path", "REVERT_HEAD")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !filepath.IsAbs(marker) {
+			marker = filepath.Join(path, marker)
+		}
+		if err := os.WriteFile(marker, []byte("unfinished\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if cleanFinishTarget(path) == nil {
+			t.Fatalf("an unfinished revert in %s was missed", path)
+		}
+	}
+}
+
 // canMergeTree reports whether Git can check a merge in memory (Git 2.38+).
 func canMergeTree(root string) bool {
 	_, err := worktreeGit(root, "merge-tree", "--write-tree", "HEAD", "HEAD")
@@ -263,7 +285,7 @@ func TestFinishThreadCleanupPreservesSharedApplication(t *testing.T) {
 	if err := integrateFinishThread(info, "merge", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := cleanupFinishedThread("finish", info, false); err != nil {
+	if _, _, err := cleanupFinishedThread("finish", info, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if state.ActiveProject != "repo" || len(state.Projects) != 1 || len(state.Apps) != 1 || state.Apps[0].ID != "shared" {
@@ -279,19 +301,19 @@ func TestThreadControlFinishesOnlyTheCallersThread(t *testing.T) {
 	sm.states["finish"] = state
 	child := filepath.Join(t.TempDir(), "repo-qa")
 	state.Threads = []Thread{{Managed: true, ID: "thread:qa", Project: "repo", Path: child}}
-	if _, _, err := controlThread("finish", child, threadCommand{Action: "discard"}); err == nil {
+	if _, err := lockedControlThread(child, threadCommand{Action: "discard"}); err == nil {
 		t.Fatal("a QA child finished its parent project")
 	}
 	commitFinishFile(t, branch, "done.txt", "done\n")
-	_, preview, err := controlThread("finish", branch, threadCommand{Action: "preview"})
+	preview, err := lockedControlThread(branch, threadCommand{Action: "preview"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	info := preview.(worktreeFinishPreview)
-	if _, _, err := controlThread("finish", branch, threadCommand{Action: "merge", SourceHead: info.SourceHead, TargetHead: "stale"}); err == nil {
+	if _, err := lockedControlThread(branch, threadCommand{Action: "merge", SourceHead: info.SourceHead, TargetHead: "stale"}); err == nil {
 		t.Fatal("merged without a current preview")
 	}
-	if _, _, err := controlThread("finish", branch, threadCommand{Action: "merge", SourceHead: info.SourceHead, TargetHead: info.TargetHead}); err != nil {
+	if _, err := lockedControlThread(branch, threadCommand{Action: "merge", SourceHead: info.SourceHead, TargetHead: info.TargetHead}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "done.txt")); err != nil {
@@ -308,7 +330,7 @@ func TestAgentMergeKeepsThreadUntilUserRemovesIt(t *testing.T) {
 	commitFinishFile(t, branch, "done.txt", "done\n")
 	preview := func() worktreeFinishPreview {
 		t.Helper()
-		_, info, err := controlThread("finish", branch, threadCommand{Action: "preview"})
+		info, err := lockedControlThread(branch, threadCommand{Action: "preview"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -317,6 +339,10 @@ func TestAgentMergeKeepsThreadUntilUserRemovesIt(t *testing.T) {
 	userRemoves := func() error {
 		t.Helper()
 		info := preview()
+		worktreeFinishMu.Lock()
+		defer worktreeFinishMu.Unlock()
+		backendActionMu.Lock()
+		defer backendActionMu.Unlock()
 		_, _, _, _, err := finishThread("finish", info, "cleanup", info.SourceHead, "", "", "", false)
 		return err
 	}
@@ -324,7 +350,7 @@ func TestAgentMergeKeepsThreadUntilUserRemovesIt(t *testing.T) {
 	if info.MergedBase != "" || userRemoves() == nil {
 		t.Fatal("an unmerged thread could be removed as merged")
 	}
-	_, result, err := controlThread("finish", branch, threadCommand{Action: "merge", SourceHead: info.SourceHead, TargetHead: info.TargetHead})
+	result, err := lockedControlThread(branch, threadCommand{Action: "merge", SourceHead: info.SourceHead, TargetHead: info.TargetHead})
 	if err != nil || result.(map[string]string)["targetPath"] != root {
 		t.Fatalf("merge: %v %v", result, err)
 	}
@@ -334,7 +360,7 @@ func TestAgentMergeKeepsThreadUntilUserRemovesIt(t *testing.T) {
 	if _, err := os.Stat(branch); err != nil || state.ActiveProject != "repo/feature" {
 		t.Fatalf("merge closed the thread: %v %s", err, state.ActiveProject)
 	}
-	if _, _, err := controlThread("finish", branch, threadCommand{Action: "cleanup", SourceHead: info.SourceHead}); err == nil {
+	if _, err := lockedControlThread(branch, threadCommand{Action: "cleanup", SourceHead: info.SourceHead}); err == nil {
 		t.Fatal("an agent removed the merged thread")
 	}
 	if preview().MergedBase != "main" {
@@ -398,12 +424,12 @@ func TestAgentRepeatedSquashIsNotMergedAgain(t *testing.T) {
 	commitFinishFile(t, branch, "file.txt", "thread\n")
 	squash := func() error {
 		t.Helper()
-		_, info, err := controlThread("finish", branch, threadCommand{Action: "preview"})
+		info, err := lockedControlThread(branch, threadCommand{Action: "preview"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		preview := info.(worktreeFinishPreview)
-		_, _, err = controlThread("finish", branch, threadCommand{Action: "squash", SourceHead: preview.SourceHead, TargetHead: preview.TargetHead})
+		_, err = lockedControlThread(branch, threadCommand{Action: "squash", SourceHead: preview.SourceHead, TargetHead: preview.TargetHead})
 		return err
 	}
 	if err := squash(); err != nil {
@@ -428,15 +454,15 @@ func TestAgentMergeRemembersItsDestination(t *testing.T) {
 	commitFinishFile(t, branch, "done.txt", "done\n")
 	merge := func(base string) worktreeFinishPreview {
 		t.Helper()
-		_, preview, err := controlThread("finish", branch, threadCommand{Action: "preview", Base: base})
+		preview, err := lockedControlThread(branch, threadCommand{Action: "preview", Base: base})
 		if err != nil {
 			t.Fatal(err)
 		}
 		info := preview.(worktreeFinishPreview)
-		if _, _, err := controlThread("finish", branch, threadCommand{Action: "merge", Base: base, SourceHead: info.SourceHead, TargetHead: info.TargetHead}); err != nil {
+		if _, err := lockedControlThread(branch, threadCommand{Action: "merge", Base: base, SourceHead: info.SourceHead, TargetHead: info.TargetHead}); err != nil {
 			t.Fatal(err)
 		}
-		_, preview, err = controlThread("finish", branch, threadCommand{Action: "preview"})
+		preview, err = lockedControlThread(branch, threadCommand{Action: "preview"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -501,7 +527,7 @@ func TestThreadControlCloseKeepsWorktree(t *testing.T) {
 	t.Cleanup(func() { tm.StopAll(); sm, tm = oldSM, oldTM })
 	sm.states["finish"] = state
 	writeFinishFile(t, branch, "draft.txt", "draft\n")
-	if _, _, err := controlThread("finish", branch, threadCommand{Action: "close"}); err != nil {
+	if _, err := lockedControlThread(branch, threadCommand{Action: "close"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(branch, "draft.txt")); err != nil || !state.closedWorkspaces["repo/feature"] {
@@ -627,4 +653,14 @@ func TestFinishThreadRecordedSourceTakesPrecedence(t *testing.T) {
 	if err != nil || info.Base != "other" {
 		t.Fatal("explicit destination was ignored")
 	}
+}
+
+// lockedControlThread takes the locks the backend control command holds.
+func lockedControlThread(scope string, args threadCommand) (any, error) {
+	worktreeFinishMu.Lock()
+	defer worktreeFinishMu.Unlock()
+	backendActionMu.Lock()
+	defer backendActionMu.Unlock()
+	_, result, err := controlThread("finish", scope, args)
+	return result, err
 }

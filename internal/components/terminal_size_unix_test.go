@@ -57,7 +57,7 @@ func TestNewPageRedrawsFullScreenProgram(t *testing.T) {
 		deadline := time.Now().Add(5 * time.Second)
 		for !done() {
 			if time.Now().After(deadline) {
-				output, _ := tm.Logs("screen")
+				output, _ := tm.Logs("screen", 0)
 				t.Fatalf("%s; output %q", step, output)
 			}
 			time.Sleep(20 * time.Millisecond)
@@ -71,7 +71,7 @@ func TestNewPageRedrawsFullScreenProgram(t *testing.T) {
 	redraws := func(want int) {
 		t.Helper()
 		waitFor("program did not draw again", func() bool {
-			output, _ := tm.Logs("screen")
+			output, _ := tm.Logs("screen", 0)
 			return strings.Count(output, "redraw") >= want
 		})
 	}

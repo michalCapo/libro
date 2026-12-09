@@ -239,6 +239,7 @@ func describeThreadByHand(sid, workspace, description string) r.Result {
 }
 
 // controlThread finishes only the thread whose checkout is the caller's workspace.
+// The caller holds worktreeFinishMu, then backendActionMu.
 func controlThread(sid, scope string, args threadCommand) (r.Result, any, error) {
 	// Agents started with the older instructions still try to clean up after a merge.
 	if args.Action == "cleanup" {
@@ -247,14 +248,12 @@ func controlThread(sid, scope string, args threadCommand) (r.Result, any, error)
 	if !slices.Contains([]string{"preview", "close", "merge", "squash", "discard"}, args.Action) {
 		return r.Result{}, nil, errors.New("unknown thread action")
 	}
-	worktreeFinishMu.Lock()
-	defer worktreeFinishMu.Unlock()
 	state := sm.Get(sid)
 	workspace, path, err := applicationProject(state, scope)
 	if err != nil {
 		return r.Result{}, nil, err
 	}
-	info, err := inspectFinishThread(state, state.projectScope(workspace), args.Base)
+	info, err := inspectThreadUnlocked(sid, state.projectScope(workspace), args.Base)
 	if err != nil {
 		return r.Result{}, nil, err
 	}

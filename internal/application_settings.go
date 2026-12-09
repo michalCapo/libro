@@ -95,11 +95,13 @@ func applicationURL(port int) string {
 // Pending panels reserve ports within Libro, before their processes bind them.
 // The OS availability check is necessarily advisory for arbitrary start commands.
 func allocateApplicationPort(requested int) (int, error) {
+	// Asked before sm.mu, which must never wait on the holder.
+	running := tm.Statuses()
 	sm.mu.RLock()
 	used := map[int]bool{}
 	collect := func(apps []Application) {
 		for _, app := range apps {
-			if app.ApplicationPort != 0 && (!app.TerminalReady || tm.IsRunning(app.ID)) {
+			if _, live := running[app.ID]; app.ApplicationPort != 0 && (!app.TerminalReady || live) {
 				used[app.ApplicationPort] = true
 			}
 		}
@@ -143,10 +145,11 @@ func allocateApplicationPort(requested int) (int, error) {
 	return 0, fmt.Errorf("could not allocate an application port")
 }
 
-func applicationLiveURL(state *AppState, path string) string {
+// applicationLiveURL uses running from tm.Statuses, asked once for a whole list.
+func applicationLiveURL(state *AppState, path string, running map[string]string) string {
 	find := func(apps []Application) string {
 		for _, panel := range apps {
-			if panel.PluginID == "project-command" && panel.ApplicationPath == path && (!panel.TerminalReady || tm.IsRunning(panel.ID)) {
+			if _, live := running[panel.ID]; panel.PluginID == "project-command" && panel.ApplicationPath == path && (!panel.TerminalReady || live) {
 				return applicationURL(panel.ApplicationPort)
 			}
 		}
@@ -169,16 +172,18 @@ func applicationBrowserURLs(state *AppState) []string {
 	path, _, settings := applicationConfiguration(state, state.ActiveProject)
 	urls := []string{}
 	assigned := applicationURL(settings.Port)
+	running := tm.Statuses()
 	collect := func(workspace string, apps []Application) {
 		for _, panel := range apps {
+			_, live := running[panel.ID]
 			if panel.PluginID == "project-command" {
-				if panel.ApplicationPath != path || panel.TerminalReady && !tm.IsRunning(panel.ID) {
+				if panel.ApplicationPath != path || panel.TerminalReady && !live {
 					continue
 				}
 				assigned = applicationURL(panel.ApplicationPort)
 			} else {
 				// Agent output quotes old addresses and redraws text, so only application terminals count.
-				if panel.Type != AppTypeTerminal || isAgentApp(panel) || !tm.IsRunning(panel.ID) {
+				if panel.Type != AppTypeTerminal || isAgentApp(panel) || !live {
 					continue
 				}
 				if workspace != state.ActiveProject && (!isSharedProjectApp(panel) || state.projectScope(workspace) != state.projectScope(state.ActiveProject)) {

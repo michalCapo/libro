@@ -2543,7 +2543,9 @@ func projectDialogJS(sid string) string {
 	bindInput();
 	window.__libroProjectDialogBind=bindInput;
 	window.__libroCloseProjectDialog=closePopup;
-	new MutationObserver(function(){
+	// Terminal output and action scripts never close the dialog; their changes are skipped.
+	new MutationObserver(function(records){
+		if(records.every(function(record){return record.target.closest&&record.target.closest('[data-terminal], #libro-action-effects');}))return;
 		var dlg=getDlg();
 		if(!dlg||dlg.classList.contains('hidden'))cancelLookup();
 	}).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['class']});
@@ -2795,6 +2797,14 @@ func projectItemsWith(state *AppState, gitInfo func(string) projectGitInfo) []js
 
 	var all []jsProject
 	panels := workspacesWithPanels(state)
+	running := tm.Statuses()
+	// Resolved once: applicationPath reads the disk, and sorting would call it again for every comparison.
+	var managed []string
+	for _, thread := range state.Threads {
+		if thread.Managed {
+			managed = append(managed, applicationPath(thread.Path))
+		}
+	}
 	for _, p := range state.Projects {
 		if p.Virtual {
 			continue
@@ -2827,7 +2837,7 @@ func projectItemsWith(state *AppState, gitInfo func(string) projectGitInfo) []js
 		settings := loadApplicationSettings(p.Path)
 		entry.ApplicationMode = settings.Mode
 		entry.ApplicationPort = settings.Port
-		entry.ApplicationURL = applicationLiveURL(state, p.Path)
+		entry.ApplicationURL = applicationLiveURL(state, p.Path, running)
 		all = append(all, entry)
 
 		if !p.IsGitRepo || !GitAvailable() || !git.WorktreesOK {
@@ -2841,22 +2851,25 @@ func projectItemsWith(state *AppState, gitInfo func(string) projectGitInfo) []js
 		}
 		// Subagent worktrees are no threads, so they get no place in the thread order either.
 		wts := slices.DeleteFunc(slices.Clone(git.Worktrees), func(wt Worktree) bool { return agentWorktree(wt.Path) })
+		resolved := make(map[string]string, len(wts))
+		for _, wt := range wts {
+			resolved[wt.Path] = applicationPath(wt.Path)
+		}
 		sm.mu.Lock()
 		if state.worktreeOrder == nil {
 			state.worktreeOrder = make(map[string]int)
 		}
 		for _, wt := range wts {
-			path := applicationPath(wt.Path)
-			if _, exists := state.worktreeOrder[path]; !exists {
-				state.worktreeOrder[path] = len(state.worktreeOrder)
+			if _, exists := state.worktreeOrder[resolved[wt.Path]]; !exists {
+				state.worktreeOrder[resolved[wt.Path]] = len(state.worktreeOrder)
 			}
 		}
 		slices.SortStableFunc(wts, func(a, b Worktree) int {
-			return state.worktreeOrder[applicationPath(a.Path)] - state.worktreeOrder[applicationPath(b.Path)]
+			return state.worktreeOrder[resolved[a.Path]] - state.worktreeOrder[resolved[b.Path]]
 		})
 		order := make(map[string]int, len(wts))
 		for _, wt := range wts {
-			order[wt.Path] = state.worktreeOrder[applicationPath(wt.Path)] + 1
+			order[wt.Path] = state.worktreeOrder[resolved[wt.Path]] + 1
 		}
 		sm.mu.Unlock()
 		// attach worktree refs back to the project entry
@@ -2866,14 +2879,12 @@ func projectItemsWith(state *AppState, gitInfo func(string) projectGitInfo) []js
 				break
 			}
 		}
+		root := applicationPath(p.Path)
 		for _, wt := range wts {
 			if wt.IsBare {
 				continue
 			}
-			isMain := applicationPath(wt.Path) == applicationPath(p.Path)
-			if isMain || slices.ContainsFunc(state.Threads, func(thread Thread) bool {
-				return thread.Managed && applicationPath(thread.Path) == applicationPath(wt.Path)
-			}) {
+			if resolved[wt.Path] == root || slices.Contains(managed, resolved[wt.Path]) {
 				continue
 			}
 			vtName := p.Name + "/" + wt.Branch
@@ -2889,7 +2900,7 @@ func projectItemsWith(state *AppState, gitInfo func(string) projectGitInfo) []js
 			all = append(all, jsProject{
 				ApplicationMode: settings.Mode,
 				ApplicationPort: port,
-				ApplicationURL:  applicationLiveURL(state, applicationPath),
+				ApplicationURL:  applicationLiveURL(state, applicationPath, running),
 				DisplayName:     displayProjectName(wt.Branch, wt.Path),
 				Kind:            "worktree",
 				Command:         command,
@@ -2932,7 +2943,7 @@ func projectScriptNodes(state *AppState) []*r.Node {
 
 func projectScriptNodesFor(state *AppState, all []jsProject) []*r.Node {
 	path, _, settings := applicationConfiguration(state, state.ActiveProject)
-	url := applicationLiveURL(state, path)
+	url := applicationLiveURL(state, path, tm.Statuses())
 	if url == "" {
 		url = applicationURL(settings.Port)
 	}
@@ -3340,12 +3351,11 @@ func terminalFrameSetupJS() string {
 				controller.ws.send(JSON.stringify({ type: 'resize', cols: cols, rows: rows }));
 			}
 
-			function writeTerminalBytes(term, bytes) {
-				if (!bytes || !bytes.length) return;
-				if (bytes[0] === 0) bytes = bytes.subarray ? bytes.subarray(1) : bytes.slice(1);
-				if (!bytes || !bytes.length) return;
+			function writeTerminalBytes(term, bytes, done) {
+				if (bytes && bytes.length && bytes[0] === 0) bytes = bytes.subarray ? bytes.subarray(1) : bytes.slice(1);
+				if (!bytes || !bytes.length) { if (done) done(); return; }
 				try {
-					term.write(bytes);
+					term.write(bytes, done);
 					return;
 				} catch (err) {}
 				var text = '';
@@ -3358,7 +3368,41 @@ func terminalFrameSetupJS() string {
 						text += String.fromCharCode.apply(null, Array.prototype.slice.call(bytes, i, i + chunk));
 					}
 				}
-				if (text) term.write(text);
+				term.write(text, done);
+			}
+
+			// Output waits in a bounded queue. Xterm gets more once it has parsed what it
+			// has, so a flood of output neither freezes the page nor grows memory without end.
+			var terminalWriteWindow = 256 * 1024;
+			var terminalQueueLimit = 8 * 1024 * 1024;
+			function queueTerminalOutput(controller, data, done) {
+				var queue = controller.output;
+				queue.items.push({ data: data, done: done });
+				queue.bytes += data.length;
+				// Past the limit the oldest output goes; the scrollback would drop it anyway.
+				while (queue.bytes > terminalQueueLimit && queue.items.length > 1) {
+					var dropped = queue.items.shift();
+					queue.bytes -= dropped.data.length;
+					if (dropped.done) dropped.done();
+				}
+				pumpTerminalOutput(controller);
+			}
+			function pumpTerminalOutput(controller) {
+				var queue = controller.output;
+				while (!controller.closed && queue.writing < terminalWriteWindow && queue.items.length) {
+					var item = queue.items.shift();
+					queue.bytes -= item.data.length;
+					queue.writing += item.data.length;
+					var written = (function(item) {
+						return function() {
+							queue.writing -= item.data.length;
+							if (item.done) item.done();
+							pumpTerminalOutput(controller);
+						};
+					})(item);
+					if (typeof item.data === 'string') controller.term.write(item.data, written);
+					else writeTerminalBytes(controller.term, item.data, written);
+				}
 			}
 
 			function sendTerminalInput(controller, data) {
@@ -3529,7 +3573,7 @@ func terminalFrameSetupJS() string {
 						if (error && window.__libroShowToast) window.__libroShowToast(error, '', 'error');
 						if (window.libroWorkspace) window.libroWorkspace.select(appID);
 					});
-					var controller = { initialDark: initialDark, term: term, fit: fit, webgl: webgl, ws: null, closed: false, reconnectTimer: null, attempts: 0, lastCols: 0, lastRows: 0, lastFitWidth: 0, lastFitHeight: 0, fitTimer: null, fitFrame: null, pendingFitForce: false, lastFocusAt: 0 };
+					var controller = { appID: appID, output: { items: [], bytes: 0, writing: 0 }, initialDark: initialDark, term: term, fit: fit, webgl: webgl, ws: null, closed: false, reconnectTimer: null, attempts: 0, lastCols: 0, lastRows: 0, lastFitWidth: 0, lastFitHeight: 0, fitTimer: null, fitFrame: null, pendingFitForce: false, lastFocusAt: 0 };
 					terminals.set(el, controller);
 					applyTerminalTheme(controller);
 
@@ -3554,21 +3598,21 @@ func terminalFrameSetupJS() string {
 						ws.onmessage = function(ev) {
 							if (typeof ev.data !== 'string') {
 								if (ev.data instanceof ArrayBuffer) {
-									writeTerminalBytes(term, new Uint8Array(ev.data));
+									queueTerminalOutput(controller, new Uint8Array(ev.data));
 								} else if (ev.data && ev.data.arrayBuffer) {
-									ev.data.arrayBuffer().then(function(buf) { writeTerminalBytes(term, new Uint8Array(buf)); });
+									ev.data.arrayBuffer().then(function(buf) { queueTerminalOutput(controller, new Uint8Array(buf)); });
 								}
 								return;
 							}
 							var raw = ev.data || '';
 							if (raw.charCodeAt && raw.charCodeAt(0) === 0) {
-								term.write(raw.slice(1));
+								queueTerminalOutput(controller, raw.slice(1));
 								return;
 							}
 							var msg;
 							try { msg = JSON.parse(raw); } catch (err) { return; }
 							// Recent output comes before ready; once xterm has drawn it, input is the user's again.
-							if (msg.type === 'ready') { term.write('', function() { controller.replaying = false; }); return; }
+							if (msg.type === 'ready') { queueTerminalOutput(controller, '', function() { controller.replaying = false; }); return; }
 							if (msg.type === 'process-status') {
                                 el.dataset.processStatus = msg.data;
                                 window.dispatchEvent(new Event('libro-process-status'));
@@ -3582,19 +3626,19 @@ func terminalFrameSetupJS() string {
 								window.dispatchEvent(new Event('libro-agent-status'));
 								return;
 							}
-							if (msg.type === 'output') term.write(msg.data || '');
+							if (msg.type === 'output') queueTerminalOutput(controller, msg.data || '');
 							else if (msg.type === 'exit') {
                                 delete el.dataset.processStatus;
                                 window.dispatchEvent(new Event('libro-process-status'));
                                 if (window.__libroAgentStatuses) delete window.__libroAgentStatuses[appID];
                                 window.dispatchEvent(new Event('libro-agent-status'));
-                                term.write('\r\n[process exited: ' + (msg.code || 0) + ']\r\n');
+                                queueTerminalOutput(controller, '\r\n[process exited: ' + (msg.code || 0) + ']\r\n');
                                 if (el.closest('[data-dock="bottom"]') && window.libroWorkspace) {
                                     controller.closed = true;
                                     window.libroWorkspace.terminalExited(appID);
                                 }
                             }
-							else if (msg.type === 'error') term.write('\r\n[terminal error: ' + (msg.message || 'unknown') + ']\r\n');
+							else if (msg.type === 'error') queueTerminalOutput(controller, '\r\n[terminal error: ' + (msg.message || 'unknown') + ']\r\n');
 						};
 						ws.onclose = function() {
 							controller.replaying = false;
@@ -3754,6 +3798,12 @@ func terminalFrameSetupJS() string {
 				if (controller && controller.restart) controller.restart();
 			};
 
+			// Text from pages, pictures and dictation must stay pasted text: without
+			// escape and control bytes it cannot end the paste early or run keys.
+			function pasteSafeText(text) {
+				return String(text || '').replace(/\x1b\[20[01]~/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+			}
+
 			window.__libroSendPageToolPrompt = function(prompt, execute, targetAppID) {
 				var appID = targetAppID || window.__libroActiveAgentID || '';
 				var el = appID ? document.querySelector('[data-terminal-app="' + String(appID).replace(/"/g, '\\"') + '"]') : null;
@@ -3763,7 +3813,7 @@ func terminalFrameSetupJS() string {
 				}
 				var controller = el && terminals.get(el);
 				if (!controller || !controller.ws || controller.ws.readyState !== WebSocket.OPEN) return false;
-				var pasted = '\x1b[200~' + String(prompt || '') + '\x1b[201~';
+				var pasted = '\x1b[200~' + pasteSafeText(prompt) + '\x1b[201~';
 				sendTerminalInput(controller, pasted + (execute ? '\r' : ''));
 				return true;
 			};
@@ -3796,6 +3846,10 @@ func terminalFrameSetupJS() string {
                 if(intersectionObserver)intersectionObserver.unobserve(el);
                 controller.term.dispose();
                 terminals.delete(el);
+                // A removed panel drops its prompts; one mounted again receives them when it connects.
+                var shown=false;
+                terminals.forEach(function(other){if(other.appID===controller.appID)shown=true;});
+                if(!shown&&window.libroPrompts)window.libroPrompts.forget(controller.appID);
             };
 
 			new MutationObserver(function() {
@@ -4088,7 +4142,12 @@ func keyboardShortcutsJS(sid string) string {
 			attachIframeListeners();
 			window.__libroAttachIframeListeners = attachIframeListeners;
 
-			var obs = new MutationObserver(function() { attachIframeListeners(); });
+			// New iframes are looked for once a frame, and never for terminal output or action scripts.
+			var iframeScan = 0;
+			var obs = new MutationObserver(function(records) {
+				if (iframeScan || records.every(function(record) { return record.target.closest && record.target.closest('[data-terminal], #libro-action-effects'); })) return;
+				iframeScan = requestAnimationFrame(function() { iframeScan = 0; attachIframeListeners(); });
+			});
 			obs.observe(document.body, {childList: true, subtree: true});
 
 			// Listen for URL navigation messages from proxied iframes

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,8 @@ func TestReloadKeepsTerminalsRunning(t *testing.T) {
 		"HOME": filepath.Join(dir, "home"), "XDG_DATA_HOME": filepath.Join(dir, "data"),
 		"XDG_CONFIG_HOME": filepath.Join(dir, "config"), "XDG_CACHE_HOME": filepath.Join(dir, "cache"),
 		"LIBRO_INSTANCE": "reload-test", "LIBRO_PORT": port, "SHELL": "/bin/bash",
+		// As a desktop window that started Libro passes it.
+		authEnv: strings.Repeat("ab", 32),
 	} {
 		t.Setenv(name, value)
 	}
@@ -79,22 +82,65 @@ func TestReloadKeepsTerminalsRunning(t *testing.T) {
 			t.Logf("libro log:\n%s", output)
 		}
 	})
-	page := func() {
+	client := &http.Client{Timeout: time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	get := func(path, cookie string) int {
 		t.Helper()
-		client := &http.Client{Timeout: time.Minute}
+		request, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+path, nil)
+		if cookie != "" {
+			request.AddCookie(&http.Cookie{Name: authCookieName(), Value: cookie})
+		}
 		// The holder binds its port a moment after it starts.
 		deadline := time.Now().Add(15 * time.Second)
-		response, err := client.Get("http://127.0.0.1:" + port + "/")
+		response, err := client.Do(request)
 		for err != nil && time.Now().Before(deadline) {
 			time.Sleep(100 * time.Millisecond)
-			response, err = client.Get("http://127.0.0.1:" + port + "/")
+			response, err = client.Do(request)
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		_ = response.Body.Close()
-		if response.StatusCode != http.StatusOK {
-			t.Fatalf("page status %d", response.StatusCode)
+		return response.StatusCode
+	}
+	page := func() {
+		t.Helper()
+		if status := get("/", strings.Repeat("ab", 32)); status != http.StatusOK {
+			t.Fatalf("page status %d", status)
+		}
+	}
+	// Pages and terminal sockets need the secret; a one-time link gives it.
+	signIn := func() {
+		t.Helper()
+		for _, path := range []string{"/", "/m", "/terminal/ws/app"} {
+			if status := get(path, ""); status != http.StatusUnauthorized {
+				t.Fatalf("%s without sign-in: status %d", path, status)
+			}
+		}
+		if status := get("/", strings.Repeat("cd", 32)); status != http.StatusUnauthorized {
+			t.Fatalf("page with a wrong secret: status %d", status)
+		}
+		var out strings.Builder
+		if err := RunURLCLI(nil, &out); err != nil {
+			t.Fatal(err)
+		}
+		link, err := url.Parse(strings.TrimSpace(out.String()))
+		if err != nil || link.Path != authPath {
+			t.Fatalf("sign-in link %q: %v", out.String(), err)
+		}
+		response, err := client.Get(link.String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = response.Body.Close()
+		cookies := response.Cookies()
+		if response.StatusCode != http.StatusSeeOther || len(cookies) != 1 || !cookies[0].HttpOnly || cookies[0].SameSite != http.SameSiteStrictMode {
+			t.Fatalf("sign-in: status %d, cookies %v", response.StatusCode, cookies)
+		}
+		if status := get("/", cookies[0].Value); status != http.StatusOK {
+			t.Fatalf("page after sign-in: status %d", status)
+		}
+		if status := get(link.RequestURI(), ""); status != http.StatusForbidden {
+			t.Fatalf("second use of a sign-in link: status %d", status)
 		}
 	}
 	application := func(operation string) map[string]any {
@@ -127,6 +173,7 @@ func TestReloadKeepsTerminalsRunning(t *testing.T) {
 	}
 
 	page()
+	signIn()
 	application("start")
 	pid := applicationPID()
 

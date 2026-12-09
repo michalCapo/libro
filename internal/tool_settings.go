@@ -13,6 +13,7 @@ func configurableTool(p Plugin) bool {
 }
 
 func saveTools(list []Plugin, shortcuts ...map[string]string) error {
+	defer invalidatePlugins()
 	known := map[string]bool{}
 	for _, p := range plugins() {
 		if configurableTool(p) {

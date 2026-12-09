@@ -172,6 +172,7 @@ func agentCommand(plugin Plugin) string {
 }
 
 func saveAgentSettings(commands map[string]string, disabled map[string]bool, custom []Plugin, names map[string]string, removed map[string]bool, order []string) error {
+	defer invalidatePlugins()
 	agents := map[string]bool{}
 	for _, plugin := range plugins() {
 		if plugin.Dock == "center" && plugin.Type == AppTypeTerminal {

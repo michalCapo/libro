@@ -44,12 +44,76 @@ async function capturePageArea(target, area) {
   return 'data:image/png;base64,' + png.toString('base64')
 }
 
+// imageSize detects the image format from its magic bytes and reads its pixel
+// size from the header, so a small file or spoofed MIME type that decodes to a
+// huge picture is refused before it reaches the native decoder.
+function detectImageFormat(data) {
+  if (data.length >= 24 && data.compare(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 0, 8, 0, 8) === 0) return 'png'
+  if (data.length >= 10 && (data.toString('latin1', 0, 6) === 'GIF87a' || data.toString('latin1', 0, 6) === 'GIF89a')) return 'gif'
+  if (data.length >= 30 && data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WEBP') return 'webp'
+  if (data.length >= 4 && data[0] === 0xff && data[1] === 0xd8) return 'jpeg'
+  return ''
+}
+
+function imageSize(data, claimedType) {
+  const type = detectImageFormat(data)
+  if (!type || (claimedType && type !== claimedType)) return null
+  const u16be = at => data.readUInt16BE(at), u16le = at => data.readUInt16LE(at)
+  if (type === 'png' && data.toString('latin1', 12, 16) === 'IHDR') return { width: data.readUInt32BE(16), height: data.readUInt32BE(20) }
+  if (type === 'gif') return { width: u16le(6), height: u16le(8) }
+  if (type === 'webp') {
+    const chunk = data.toString('latin1', 12, 16)
+    if (chunk === 'VP8 ' && data[23] === 0x9d && data[24] === 0x01 && data[25] === 0x2a) return { width: u16le(26) & 0x3fff, height: u16le(28) & 0x3fff }
+    if (chunk === 'VP8L' && data[20] === 0x2f) { const bits = data.readUInt32LE(21); return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 } }
+    if (chunk === 'VP8X') return { width: data.readUIntLE(24, 3) + 1, height: data.readUIntLE(27, 3) + 1 }
+  }
+  if (type === 'jpeg') {
+    // Walk the segments to the frame header (SOF0–SOF15 except DHT, JPG and DAC).
+    for (let at = 2; at + 2 <= data.length;) {
+      if (data[at] !== 0xff) break
+      while (at < data.length && data[at] === 0xff) at++
+      if (at >= data.length) break
+      const marker = data[at++]
+      if (marker === 0xd9 || marker === 0xda) break
+      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) continue
+      if (at + 2 > data.length) break
+      const length = u16be(at)
+      if (length < 2 || at + length > data.length) break
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
+        if (length < 7) break
+        return { width: u16be(at + 5), height: u16be(at + 3) }
+      }
+      at += length
+    }
+  }
+  return null
+}
+
+const maxImageSide = 16000, maxImagePixels = 24000000, maxImagesPixels = 64000000
+
 function pageToolImages(images) {
   if (!Array.isArray(images) || images.length > 8) throw new Error('Invalid image attachments')
-  return images.map(data => {
-    if (typeof data !== 'string' || data.length > 14 * 1024 * 1024 || !/^data:image\/(png|jpeg|gif|webp);base64,/.test(data)) throw new Error('Invalid image attachment')
-    const image = require('electron').nativeImage.createFromDataURL(data)
+  let pixels = 0
+  const decoded = images.map(data => {
+    const match = typeof data === 'string' && data.length <= 14 * 1024 * 1024 && /^data:image\/(png|jpeg|gif|webp);base64,/.exec(data)
+    if (!match) throw new Error('Invalid image attachment')
+    const buffer = Buffer.from(data.slice(match[0].length), 'base64')
+    const size = imageSize(buffer, match[1])
+    if (!size || !size.width || !size.height) throw new Error('Invalid image attachment')
+    if (size.width > maxImageSide || size.height > maxImageSide || size.width * size.height > maxImagePixels) throw new Error('Image exceeds 24 megapixels or 16000 pixels per side')
+    pixels += size.width * size.height
+    if (pixels > maxImagesPixels) throw new Error('Images exceed 64 megapixels together')
+    return buffer
+  })
+  return decoded.map(buffer => {
+    const image = require('electron').nativeImage.createFromBuffer(buffer)
     if (image.isEmpty()) throw new Error('Invalid image attachment')
+    if (typeof image.getSize === 'function') {
+      const actual = image.getSize()
+      if (!actual || actual.width <= 0 || actual.height <= 0 || actual.width > maxImageSide || actual.height > maxImageSide || actual.width * actual.height > maxImagePixels) {
+        throw new Error('Image exceeds 24 megapixels or 16000 pixels per side')
+      }
+    }
     return 'data:image/png;base64,' + image.toPNG().toString('base64')
   })
 }

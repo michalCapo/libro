@@ -28,7 +28,7 @@ func TestManagedOwnershipAndRedaction(t *testing.T) {
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		output, _ := tm.Logs("first")
+		output, _ := tm.Logs("first", 0)
 		if strings.Contains(output, "[REDACTED]") {
 			break
 		}
@@ -115,6 +115,20 @@ func TestSecretRedactorSplitWrites(t *testing.T) {
 	}
 }
 
+func TestSecretRedactorLargeOutput(t *testing.T) {
+	r := secretRedactor{secrets: [][]byte{[]byte("fake-secret")}}
+	noise := strings.Repeat("x", 1<<20)
+	output := string(r.feed([]byte(noise+"fake-secret"+noise+"fake-"), false))
+	output += string(r.feed([]byte("secret"), true))
+	if output != noise+"[REDACTED]"+noise+"[REDACTED]" {
+		t.Fatal("a credential in large output leaked")
+	}
+	plain := secretRedactor{}
+	if string(plain.feed([]byte("output"), false)) != "output" {
+		t.Fatal("output without credentials changed")
+	}
+}
+
 func TestBashStartupCredentialsPrivate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Bash requires POSIX")
@@ -125,7 +139,7 @@ func TestBashStartupCredentialsPrivate(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, ".bashrc"), []byte("export TEST_API_KEY="+secret+"\necho startup-noise\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wrapper := "#!/bin/sh\nexport HOME=" + shellQuote(dir) + "\nexec /bin/bash --noprofile --rcfile " + shellQuote(filepath.Join(dir, ".bashrc")) + " -ic \"$2\"\n"
+	wrapper := "#!/bin/sh\nexport HOME=" + ShellQuote(dir) + "\nexec /bin/bash --noprofile --rcfile " + ShellQuote(filepath.Join(dir, ".bashrc")) + " -ic \"$2\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "bash"), []byte(wrapper), 0o700); err != nil {
 		t.Fatal(err)
 	}

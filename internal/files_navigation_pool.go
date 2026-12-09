@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -17,7 +18,22 @@ import (
 type navigationDocument struct {
 	text    string
 	version int
+	// Stamp is the disk file's modification time and size when text was last synced.
+	stamp string
 }
+
+// navigationFileLimit skips rereading huge or generated files for the language server.
+const navigationFileLimit = 4 << 20
+
+// navigationStamp identifies a regular file's current version on disk, or is empty.
+func navigationStamp(path string) string {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > navigationFileLimit {
+		return ""
+	}
+	return fileVersion(info)
+}
+
 type navigationServer struct {
 	connection   *jsonrpc2.Conn
 	cmd          *exec.Cmd
@@ -153,7 +169,17 @@ func (s *navigationServer) navigate(ctx context.Context, language navigationLang
 		if path == file {
 			continue
 		}
-		content, err := os.ReadFile(path)
+		// An unchanged file on disk is not read again.
+		stamp := navigationStamp(path)
+		if stamp != "" && stamp == document.stamp {
+			continue
+		}
+		var content []byte
+		err := fs.ErrNotExist
+		if stamp != "" {
+			content, err = os.ReadFile(path)
+		}
+		document.stamp = stamp
 		if err != nil {
 			if err = s.connection.Notify(ctx, "textDocument/didClose", map[string]any{"textDocument": map[string]string{"uri": fileNavigationURI(path)}}); err != nil {
 				return nil, err
@@ -163,10 +189,15 @@ func (s *navigationServer) navigate(ctx context.Context, language navigationLang
 			if err = s.change(ctx, path, string(content), document); err != nil {
 				return nil, err
 			}
+		} else {
+			s.documents[path] = document
 		}
 	}
 	uri := fileNavigationURI(file)
 	if document, ok := s.documents[file]; ok {
+		// The client's text may differ from disk, so a later refresh reads the file again.
+		document.stamp = ""
+		s.documents[file] = document
 		if document.text != text {
 			if err := s.change(ctx, file, text, document); err != nil {
 				return nil, err

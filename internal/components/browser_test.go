@@ -17,18 +17,21 @@ const vm = require('node:vm');
 let script = '';
 process.stdin.on('data', data => script += data);
 process.stdin.on('end', () => {
-  const start = script.indexOf('var browserShortcutsScript =');
+  const start = script.indexOf('var browserShortcutsSource =');
   const end = script.indexOf('window.__libroOpenConsole =', start);
   assert.ok(start >= 0 && end > start);
   const context = { window: {}, document: {
     activeElement: null,
     addEventListener(name, fn) { if (name === 'keydown') this.keydown = fn; },
-  }, console: { log() {} } };
+  }, console: { log(message) { logged.push(message); } } };
+  const logged = [];
   context.window.addEventListener = () => {};
   let scrolls = 0;
   context.window.scrollBy = () => scrolls++;
   vm.runInNewContext(script.slice(start, end), context);
-  vm.runInNewContext(context.browserShortcutsScript, context);
+  assert.equal(context.browserShortcutsSource('secret'), true);
+  assert.equal(context.browserShortcutsSource('other'), false, 'a second install keeps the first key');
+  assert.deepEqual(logged, ['__libro:inputblur:secret'], 'focus messages carry the key');
   function press(key) {
     let handled = false;
     context.document.keydown({ key,
@@ -37,13 +40,12 @@ process.stdin.on('end', () => {
     });
     return handled;
   }
-  for (const key of ['/', 'n', 'N', 'Escape', 'b', 'f', 'y', 'c', 'Enter']) {
+  // Libro's main process handles tool keys; the page must not be able to fake them.
+  for (const key of ['/', 'n', 'N', 'Escape', 'b', 'f', 'y', 'c', 'Enter', 'o', 'p', 'a', 'r']) {
     assert.equal(press(key), false, key + ' must pass through');
   }
   assert.equal(press('j'), true);
   assert.equal(scrolls, 1);
-  assert.equal(press('o'), true);
-  assert.equal(press('p'), true);
   let blurred = false;
   context.document.activeElement = { tagName: 'TEXTAREA', blur() { blurred = true; } };
   assert.equal(press('Escape'), false);
@@ -117,19 +119,24 @@ process.stdin.on('end', async () => {
       listeners.focus();
       assert.equal(iframe.style.display, 'none');
       assert.equal(notice.style.display, 'none');
-      // The init observer runs before cleanup when hydration replaces a guest.
-      currentWebview = {...webview, nodeType: 1, isConnected: true, matches: () => true};
-      observers[0]([{target: document.body, addedNodes: [currentWebview]}]);
+      // Terminal output and action scripts never reach the panel scan.
+      const added = {...webview, nodeType: 1, isConnected: true, matches: () => true};
+      const inTerminal = {closest: () => ({})};
+      observers[0]([{target: inTerminal, addedNodes: [added], removedNodes: [webview]}]);
+      assert.equal(window.__libroWebviews.test, webview);
+      // Init runs before cleanup when hydration replaces a guest.
+      currentWebview = added;
+      observers[0]([{target: document.body, addedNodes: [currentWebview], removedNodes: []}]);
       assert.equal(window.__libroWebviews.test, currentWebview);
       const removedFrame = {nodeType: 1, querySelectorAll: () => [webview]};
-      observers[1]([{removedNodes: [removedFrame]}]);
+      observers[0]([{target: document.body, addedNodes: [], removedNodes: [removedFrame]}]);
       assert.equal(window.__libroWebviews.test, currentWebview);
       window.__libroWvNavigate('test', url + '/replacement');
       assert.equal(currentWebview.src, url + '/replacement');
       currentWebview.nodeType = 1;
       currentWebview.tagName = 'WEBVIEW';
       currentWebview.isConnected = false;
-      observers[1]([{removedNodes: [currentWebview]}]);
+      observers[0]([{target: document.body, addedNodes: [], removedNodes: [currentWebview]}]);
       assert.equal(window.__libroWebviews.test, undefined);
     } else {
       assert.equal(window.__libroWebviews.test, undefined);
@@ -224,9 +231,16 @@ process.stdin.on('end', async () => {
       __libroSendPageToolPrompt: prompt => { sent = prompt; return true; },
       __libroShowToast: title => { toast = title; },
     },
-    document: {}, pageToolWebview: () => guest, pageToolButtonState() {},
+    document: {}, pageToolWebview: () => guest, pageToolButtonState() {}, pageToolNonces: {}, pageToolSubmitting: {},
+    execWebviewScript: (wv, code) => Promise.resolve(wv.executeJavaScript(code)),
   };
   vm.runInNewContext(script.slice(script.indexOf('function pageToolURL('), script.indexOf('function currentAppWidth(')), context);
+  // Every message belongs to a page tool session the user started.
+  const receive = context.receivePageToolMessage;
+  context.receivePageToolMessage = (id, kind, raw) => {
+    context.pageToolNonces[id] = 'nonce';
+    return receive(id, kind, JSON.stringify({...JSON.parse(raw), nonce: 'nonce'}));
+  };
   const payload = { kind: 'area', url: 'http://localhost:3000/payments', area: { x: 10, y: 20, width: 80, height: 40 } };
   context.window.__libroSavePageToolImages = async (id, images) => {
     assert.equal(id, 'app');
@@ -234,7 +248,29 @@ process.stdin.on('end', async () => {
   };
   await context.receivePageToolMessage('app', 'capture-area', JSON.stringify(payload));
   assert.ok(opened.includes('/tmp/selection.png'));
+  assert.ok(!opened.includes('nonce'), 'the nonce does not go back to the page');
   assert.equal(sent, undefined);
+  // Cancelling a tool while capture is awaiting must drop the stale prompt open.
+  opened = undefined;
+  const origSave = context.window.__libroSavePageToolImages;
+  context.window.__libroSavePageToolImages = async (id, images) => {
+    delete context.pageToolNonces[id];
+    return origSave(id, images);
+  };
+  await context.receivePageToolMessage('app', 'capture-area', JSON.stringify(payload));
+  assert.equal(opened, undefined, 'cancelled capture must not reopen the prompt');
+  context.window.__libroSavePageToolImages = origSave;
+  // A page cannot fake results: without the session's nonce nothing happens.
+  const forged = {...payload, screenshot: '/tmp/selection.png', request: 'rm -rf'};
+  context.pageToolNonces.app = 'nonce';
+  await receive('app', 'selection', JSON.stringify(forged));
+  await receive('app', 'selection', JSON.stringify({...forged, nonce: 'guess'}));
+  delete context.pageToolNonces.app;
+  await receive('app', 'selection', JSON.stringify({...forged, nonce: 'nonce'}));
+  assert.equal(sent, undefined);
+  context.pageToolNonces.app = 'nonce';
+  await receive('app', 'end', JSON.stringify({nonce: 'nonce'}));
+  assert.equal(context.pageToolNonces.app, undefined, 'closing the tool ends its session');
   payload.screenshot = '/tmp/selection.png'; payload.request = 'Move the button';
   payload.area.text = 'unwanted center text';
   payload.area.elements = [{tag: 'button', selector: '#unwanted', html: '<button>unwanted HTML</button>'}];
@@ -377,10 +413,10 @@ process.stdin.on('end', async () => {
     let ready = false;
     const host = vm.createContext({window: {__libroWebviews: {test: webview},
       __libroShowToast(title) { toasts.push(title); }},
-      document: {querySelector() { return null; }}, pageToolState: {},
+      document: {querySelector() { return null; }}, pageToolState: {}, crypto: require('node:crypto').webcrypto,
       whenReady(id, fn) { if (ready) fn(); else queued.push(fn); },
     });
-    vm.runInContext(script.slice(script.indexOf('var browserShortcutsScript ='), script.indexOf('window.__libroOpenConsole =')), host);
+    vm.runInContext(script.slice(script.indexOf('var browserShortcutsSource ='), script.indexOf('window.__libroOpenConsole =')), host);
     vm.runInContext(script.slice(script.indexOf('function pageToolButtonState('), script.indexOf('function pageToolURL(')), host);
     // A shortcut queued before dom-ready must install its own guest handlers.
     const pending = host.window.__libroTogglePageTool('test', 'annotate');

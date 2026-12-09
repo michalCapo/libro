@@ -216,6 +216,8 @@ func (sm *StateManager) restoreLayout(sid string) {
 			restoreWorktreeProject(sm, sid, workspace.Name)
 		}
 	}
+	// Asked before sm.mu, which must never wait on the holder.
+	running := tm.Statuses()
 	sm.mu.Lock()
 	defer sm.mu.Unlock()
 	state := sm.states[sid]
@@ -245,7 +247,7 @@ func (sm *StateManager) restoreLayout(sid string) {
 			// Applications and managed child agents have no command to start
 			// again; they stay only while still running. Notes panels no longer exist.
 			kept := saved.PluginID == "project-command" || saved.Type == AppTypeTerminal && saved.Command == ""
-			if saved.PluginID == "notes" || kept && !tm.IsRunning(saved.ID) {
+			if _, live := running[saved.ID]; saved.PluginID == "notes" || kept && !live {
 				continue
 			}
 			app := saved.application()

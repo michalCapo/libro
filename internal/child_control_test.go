@@ -52,11 +52,13 @@ func childFixture(t *testing.T) (string, string) {
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
+	// Icon lookups write to XDG_DATA_HOME in the background; finish them before it is removed.
+	t.Cleanup(toolIconWork.Wait)
 	return "qa", root
 }
 func createTestChild(t *testing.T, sid, root, name string) childRecord {
 	t.Helper()
-	_, result, err := controlChildren(sid, root, childCommand{Action: "create", Name: name, Base: "main", Prompt: "QA the assigned app"})
+	result, err := lockedControlChildren(sid, root, childCommand{Action: "create", Name: name, Base: "main", Prompt: "QA the assigned app"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,9 +75,20 @@ func createTestChild(t *testing.T, sid, root, name string) childRecord {
 	t.Fatal("saved child missing")
 	return childRecord{}
 }
+
+// lockedControlChildren takes the locks the children.control action holds.
+func lockedControlChildren(sid, scope string, args childCommand) (any, error) {
+	childControlMu.Lock()
+	defer childControlMu.Unlock()
+	backendActionMu.Lock()
+	defer backendActionMu.Unlock()
+	_, result, err := controlChildren(sid, scope, args)
+	return result, err
+}
+
 func childAction(t *testing.T, sid, root string, args childCommand) map[string]any {
 	t.Helper()
-	_, result, err := controlChildren(sid, root, args)
+	result, err := lockedControlChildren(sid, root, args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +119,7 @@ func TestChildrenApplicationAndProcessIsolation(t *testing.T) {
 	apps := make([]string, 3)
 	ports := map[int]bool{}
 	for i := range children {
-		_, result, err := controlChildren(sid, root, childCommand{Action: "create", Name: "QA " + string(rune('A'+i)), Base: "selected", Prompt: "Check app"})
+		result, err := lockedControlChildren(sid, root, childCommand{Action: "create", Name: "QA " + string(rune('A'+i)), Base: "selected", Prompt: "Check app"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,7 +227,7 @@ func TestChildCleanupRecoveryAndPreservation(t *testing.T) {
 	if err := os.Mkdir(target, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := controlChildren(sid, root, childCommand{Action: "cleanup", ID: child.ID}); err == nil {
+	if _, err := lockedControlChildren(sid, root, childCommand{Action: "cleanup", ID: child.ID}); err == nil {
 		t.Fatal("cleanup ignored failed preservation")
 	}
 	if _, err := os.Stat(child.Path); err != nil {
@@ -274,14 +287,14 @@ func TestChildCleanupRecoveryAndPreservation(t *testing.T) {
 func TestChildrenRejectOtherOwnerAndSharedMode(t *testing.T) {
 	sid, root := childFixture(t)
 	child := createTestChild(t, sid, root, "Owned")
-	_, _, err := controlChildren(sid, sm.Get(sid).Projects[1].Path, childCommand{Action: "interrupt", ID: child.ID})
+	_, err := lockedControlChildren(sid, sm.Get(sid).Projects[1].Path, childCommand{Action: "interrupt", ID: child.ID})
 	if err == nil {
 		t.Fatal("another workspace controlled the child")
 	}
 	if err = saveApplicationSettings(root, applicationSettings{Mode: "shared"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = controlChildren(sid, root, childCommand{Action: "create", Name: "invalid", Base: "main", Prompt: "QA"}); err == nil {
+	if _, err = lockedControlChildren(sid, root, childCommand{Action: "create", Name: "invalid", Base: "main", Prompt: "QA"}); err == nil {
 		t.Fatal("isolated child accepted shared application mode")
 	}
 	if _, err = scopedChildrenCommand(json.RawMessage(`{"action":"list","project":"/another"}`), root); err == nil {
@@ -386,7 +399,7 @@ func TestChildCleanupAfterGitRemovalAndSharedApp(t *testing.T) {
 func TestChildRejectsShellCommandInjection(t *testing.T) {
 	sid, root := childFixture(t)
 	child := createTestChild(t, sid, root, "Command validation")
-	if _, _, err := controlChildren(sid, root, childCommand{Action: "launch", ID: child.ID, Command: []string{"pi>/tmp/libro-qa-injection"}}); err == nil {
+	if _, err := lockedControlChildren(sid, root, childCommand{Action: "launch", ID: child.ID, Command: []string{"pi>/tmp/libro-qa-injection"}}); err == nil {
 		t.Fatal("shell operator accepted as executable")
 	}
 	result := childAction(t, sid, root, childCommand{Action: "status", ID: child.ID})

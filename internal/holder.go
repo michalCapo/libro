@@ -36,6 +36,7 @@ import (
 type holder struct {
 	tm      *components.TerminalManager
 	token   string // shared with the server only
+	auth    *frontAuth
 	rpcURL  string
 	stable  string // the installed binary; a reload starts the build found there
 	dataDir string
@@ -92,11 +93,15 @@ func RunHolder(desktop bool) error {
 	if _, err = rand.Read(secret[:]); err != nil {
 		return err
 	}
+	auth, err := newFrontAuth()
+	if err != nil {
+		return err
+	}
 	// Terminals and the server inherit the user's shell PATH and the bundled tools.
 	addShellPath()
 	installBundledTools()
 	h := &holder{
-		tm: components.NewTerminalManager(), token: hex.EncodeToString(secret[:]),
+		tm: components.NewTerminalManager(), token: hex.EncodeToString(secret[:]), auth: auth,
 		stable: stable, dataDir: dataDir, desktop: desktop,
 		eventSignal: make(chan struct{}, 1), gate: make(chan struct{}),
 		proxies: make(map[string]*httputil.ReverseProxy),
@@ -134,12 +139,14 @@ func RunHolder(desktop bool) error {
 	}
 	if desktop {
 		go func() {
-			<-OpenDesktop("http://localhost:" + Port())
+			<-OpenDesktop(auth)
 			h.exit(0)
 		}()
+		log.Printf("Libro listening on http://localhost:%s", Port())
+	} else if link, err := auth.loginURL("localhost", "/"); err == nil {
+		log.Printf("Libro listening on http://localhost:%s; sign in with %s (once, within %s; libro url prints a new link)", Port(), link, loginCodeTTL)
 	}
-	log.Printf("Libro listening on http://localhost:%s", Port())
-	return http.Serve(front, loopbackHostOnly(h.frontHandler()))
+	return http.Serve(front, loopbackHostOnly(h.auth.guard(h.frontHandler())))
 }
 
 func (h *holder) handleSignals() {
@@ -229,6 +236,7 @@ func (h *holder) proxy(addr string) *httputil.ReverseProxy {
 			r.SetURL(target)
 			// The server checks the address the page used.
 			r.Out.Host = r.In.Host
+			r.Out.Header.Set(holderHeader, h.token)
 		},
 		FlushInterval: -1,
 	}
@@ -259,6 +267,21 @@ func (h *holder) controlHandler(token string) http.Handler {
 			Action string `json:"action"`
 		}
 		_ = json.Unmarshal(body, &command)
+		if command.Action == "auth-secret" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]string{"secret": h.auth.secret}})
+			return
+		}
+		if command.Action == "login-url" {
+			link, err := h.auth.loginURL("127.0.0.1", "/")
+			reply := map[string]any{"result": map[string]string{"url": link}}
+			if err != nil {
+				reply = map[string]any{"error": err.Error()}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(reply)
+			return
+		}
 		if command.Action == "reload" {
 			result, err := h.reload()
 			reply := map[string]any{"result": result}

@@ -20,6 +20,29 @@ import (
 // Larger prompts are clipped so each update stays a small socket message.
 const maxPromptRunes = 100000
 
+// The list keeps the newest prompts within these limits, so a long session
+// never sends megabytes with each new prompt.
+const (
+	maxPrompts     = 200
+	maxPromptBytes = 1 << 20
+)
+
+// recentPrompts drops the oldest prompts beyond the limits and copies the kept
+// tail into its own slice so dropped prompt strings can be garbage-collected.
+func recentPrompts(prompts []string) []string {
+	size, start := 0, len(prompts)
+	for start > 0 && len(prompts)-start < maxPrompts && size+len(prompts[start-1]) <= maxPromptBytes {
+		start--
+		size += len(prompts[start])
+	}
+	if start == 0 {
+		return prompts
+	}
+	kept := make([]string, len(prompts)-start)
+	copy(kept, prompts[start:])
+	return kept
+}
+
 // promptLog is used only by the activity watcher goroutine, except source:
 // the session record, guarded by agentMu because closing the terminal reads
 // Claude's hook too. Claude's hook names it; Codex's index is looked up.
@@ -84,7 +107,7 @@ func (s *TerminalSession) readAgentPrompts() {
 		var prompts []string
 		if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &prompts) == nil {
 			log.file = info
-			s.setAgentPrompts(cleanPrompts(prompts))
+			s.setAgentPrompts(recentPrompts(cleanPrompts(prompts)))
 		}
 		return
 	}
@@ -103,7 +126,7 @@ func (s *TerminalSession) readAgentPrompts() {
 		log.file = info
 	}
 	if len(added) > 0 {
-		log.prompts = append(log.prompts, added...)
+		log.prompts = recentPrompts(append(log.prompts, added...))
 		s.setAgentPrompts(slices.Clone(log.prompts))
 	}
 }
@@ -138,7 +161,8 @@ func readPromptLines(path string, offset int64, parse func([]byte) string) ([]st
 
 func (s *TerminalSession) setAgentPrompts(prompts []string) {
 	s.mu.Lock()
-	if s.closed || s.agentEnded || len(prompts) == 0 && len(s.agentPrompts) == 0 {
+	// An unchanged list is not sent again.
+	if s.closed || s.agentEnded || slices.Equal(prompts, s.agentPrompts) {
 		s.mu.Unlock()
 		return
 	}

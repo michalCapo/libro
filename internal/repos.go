@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -150,14 +151,16 @@ func readRepoStatus(name, path string, fetch bool) repoStatus {
 			status.Worktrees = append(status.Worktrees, readWorktreeChanges(worktree))
 		}
 	}
-	refs, err := repoGit(10*time.Second, path, "for-each-ref", "--format=%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)", "refs/heads")
+	refs, err := repoGit(10*time.Second, path, "for-each-ref", "--format=%(refname)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(objectname)", "refs/heads")
 	if err != nil {
 		status.Error = err.Error()
 		return status
 	}
+	// Branches without an upstream, by their place in status.Branches, and their commits.
+	tips := map[int]string{}
 	for line := range strings.SplitSeq(strings.TrimSpace(refs), "\n") {
 		fields := strings.Split(line, "\x00")
-		if len(fields) != 3 {
+		if len(fields) != 4 {
 			continue
 		}
 		// Full names stay unambiguous when a tag shares the branch name.
@@ -171,17 +174,46 @@ func readRepoStatus(name, path string, fetch bool) repoStatus {
 				branch.Gone = true
 			}
 		}
-		// Without an upstream, count the commits no remote has yet.
 		if branch.Upstream == "" && status.Remote {
-			count, err := repoGit(10*time.Second, path, "rev-list", "--count", fields[0], "--not", "--remotes")
-			if err != nil {
-				status.Error = "could not count unpushed commits on " + branch.Name + ": " + err.Error()
-			}
-			branch.Ahead, _ = strconv.Atoi(strings.TrimSpace(count))
+			tips[len(status.Branches)] = fields[3]
 		}
 		status.Branches = append(status.Branches, branch)
 	}
+	// Without an upstream, count the commits no remote has yet.
+	if len(tips) > 0 {
+		unpushed, err := unpushedCommits(path, slices.Collect(maps.Values(tips)))
+		if err != nil {
+			status.Error = "could not count unpushed commits: " + err.Error()
+		}
+		for i, tip := range tips {
+			status.Branches[i].Ahead = unpushed(tip)
+		}
+	}
 	return status
+}
+
+// unpushedCommits lists the commits behind tips that no remote has, with their
+// parents, in one Git call; the result counts them for each tip.
+func unpushedCommits(path string, tips []string) (func(tip string) int, error) {
+	out, err := repoGit(10*time.Second, path, append(append([]string{"rev-list", "--parents"}, tips...), "--not", "--remotes")...)
+	parents := map[string][]string{}
+	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
+		if fields := strings.Fields(line); len(fields) > 0 {
+			parents[fields[0]] = fields[1:]
+		}
+	}
+	return func(tip string) int {
+		seen := map[string]bool{}
+		for stack := []string{tip}; len(stack) > 0; {
+			commit := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if next, ok := parents[commit]; ok && !seen[commit] {
+				seen[commit] = true
+				stack = append(stack, next...)
+			}
+		}
+		return len(seen)
+	}, err
 }
 
 func readWorktreeChanges(worktree Worktree) repoWorktree {
@@ -244,6 +276,18 @@ var (
 
 // repoWorktreeBranch finds a worktree of a listed project and its branch.
 func repoWorktreeBranch(projects []Project, path string) (string, bool) {
+	// The sidebar's saved Git info names the likely project; only its list is read again.
+	for _, project := range projects {
+		if slices.ContainsFunc(cachedGitWorktrees(project.Path), func(worktree Worktree) bool { return worktree.Path == path }) {
+			worktrees, _ := GitListWorktrees(project.Path)
+			for _, worktree := range worktrees {
+				if !worktree.IsBare && worktree.Path == path {
+					return worktree.Branch, true
+				}
+			}
+			break
+		}
+	}
 	for _, project := range projects {
 		worktrees, _ := GitListWorktrees(project.Path)
 		for _, worktree := range worktrees {

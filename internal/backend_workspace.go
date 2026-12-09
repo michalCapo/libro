@@ -1,6 +1,8 @@
 package libro
 
 import (
+	"errors"
+	"slices"
 	"sync"
 
 	r "github.com/michalCapo/g-sui/ui"
@@ -8,6 +10,38 @@ import (
 
 // Frontend actions and agent tools mutate the same backend workspace.
 var backendActionMu sync.Mutex
+
+// actionDrain tracks every running action across its entire lifetime, including
+// unlocked I/O, Git and archive work, so a reload detach waits for all of them.
+var actionDrain struct {
+	mu       sync.Mutex
+	draining bool
+	active   sync.WaitGroup
+}
+
+var errServerDetaching = errors.New("libro is reloading; retry in a moment")
+
+func beginAction() bool {
+	actionDrain.mu.Lock()
+	defer actionDrain.mu.Unlock()
+	if actionDrain.draining {
+		return false
+	}
+	actionDrain.active.Add(1)
+	return true
+}
+
+func endAction() {
+	actionDrain.active.Done()
+}
+
+// drainActions stops new actions from starting and waits for running ones to end.
+func drainActions() {
+	actionDrain.mu.Lock()
+	actionDrain.draining = true
+	actionDrain.mu.Unlock()
+	actionDrain.active.Wait()
+}
 
 var backendCleanupMu sync.Mutex
 var backendCleanup func()
@@ -24,10 +58,59 @@ func stopBackend() {
 
 func registerWorkspaceAction[T any](app *r.App, name string, handler func(*r.Context, T) (r.Result, error)) r.ActionRef[T] {
 	return r.RegisterAction(app, name, func(ctx *r.Context, in T) (r.Result, error) {
+		if !beginAction() {
+			return r.Result{}, errServerDetaching
+		}
+		defer endAction()
 		backendActionMu.Lock()
 		defer backendActionMu.Unlock()
 		return handler(ctx, in)
 	})
+}
+
+// registerSerialAction registers an action that releases backendActionMu for slow
+// work. Mu keeps those actions in order and is always taken before backendActionMu.
+func registerSerialAction[T any](app *r.App, name string, mu *sync.Mutex, handler func(*r.Context, T) (r.Result, error)) r.ActionRef[T] {
+	return r.RegisterAction(app, name, func(ctx *r.Context, in T) (r.Result, error) {
+		if !beginAction() {
+			return r.Result{}, errServerDetaching
+		}
+		defer endAction()
+		mu.Lock()
+		defer mu.Unlock()
+		backendActionMu.Lock()
+		defer backendActionMu.Unlock()
+		return handler(ctx, in)
+	})
+}
+
+// registerReadAction registers an action whose slow part only reads. Prepare runs
+// under backendActionMu and returns the work to run without it, so a large file
+// or search never holds up the user's other actions.
+func registerReadAction[T any](app *r.App, name string, prepare func(*r.Context, T) func() r.Result) r.ActionRef[T] {
+	return r.RegisterAction(app, name, func(ctx *r.Context, in T) (r.Result, error) {
+		if !beginAction() {
+			return r.Result{}, errServerDetaching
+		}
+		defer endAction()
+		backendActionMu.Lock()
+		work := prepare(ctx, in)
+		backendActionMu.Unlock()
+		return work(), nil
+	})
+}
+
+// withoutActionLock runs slow work (Git, archives) with backendActionMu released.
+// The caller holds backendActionMu and must reread workspace state afterwards.
+func withoutActionLock(work func()) {
+	backendActionMu.Unlock()
+	defer backendActionMu.Lock()
+	work()
+}
+
+// gitProjects copies the projects a slow Git check reads without backendActionMu.
+func gitProjects(sid string) *AppState {
+	return &AppState{Projects: slices.Clone(sm.Get(sid).Projects)}
 }
 
 // registerSwitchAction registers an action that opens a workspace. The browser

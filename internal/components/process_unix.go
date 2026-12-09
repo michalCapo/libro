@@ -9,7 +9,17 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
+
+// processActivityInterval is how often a shell is checked for running commands.
+// Outside Linux each check starts pgrep, so it runs less often.
+func processActivityInterval() time.Duration {
+	if runtime.GOOS == "linux" {
+		return time.Second
+	}
+	return 3 * time.Second
+}
 
 func terminalHasChildren(pid int) bool {
 	if runtime.GOOS == "linux" {

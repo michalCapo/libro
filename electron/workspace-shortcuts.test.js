@@ -189,6 +189,9 @@ test('browser forwards the physical bottom terminal shortcut across keyboard lay
     }
     assert.equal(prevented, 2, key)
     assert.equal(toggled, 1, key)
+    // A file preview's page must not toggle panels.
+    renderer.window.handler({ key, code: 'Backquote', ctrlKey: true, libroPreview: true, preventDefault() {}, stopImmediatePropagation() {} })
+    assert.equal(toggled, 1, key + ' from a preview')
   }
   const context = vm.createContext({})
   vm.runInContext(matching, context)
@@ -671,20 +674,24 @@ test('double Ctrl+A opens the agent picker that replaces the current agent', () 
 })
 
 test('address popup reclaims native focus only for the workspace sender', () => {
-  const source = main.slice(main.indexOf("ipcMain.handle('libro-focus-workspace'"), main.indexOf('async function quitApp()'))
+  const source = main.slice(main.indexOf("ipcMain.handle('libro-focus-workspace'"), main.indexOf('async function quitApp()')) +
+    main.slice(main.indexOf('function isMainFrameSender('), main.indexOf('function isLibroPage('))
   let handler, focused = 0, destroyed = false
-  const host = { focus() { focused++ } }
+  const mainFrame = {}
+  const host = { focus() { focused++ }, mainFrame }
   const context = {
     ipcMain: { handle(channel, fn) { assert.equal(channel, 'libro-focus-workspace'); handler = fn } },
     mainWindow: { isDestroyed: () => destroyed, webContents: host },
   }
   vm.runInNewContext(source, context)
-  handler({ sender: {} })
+  handler({ sender: {}, senderFrame: mainFrame })
   assert.equal(focused, 0)
-  handler({ sender: host })
+  handler({ sender: host, senderFrame: {} })
+  assert.equal(focused, 0, 'frames inside the workspace are not the workspace')
+  handler({ sender: host, senderFrame: mainFrame })
   assert.equal(focused, 1)
   destroyed = true
-  handler({ sender: host })
+  handler({ sender: host, senderFrame: mainFrame })
   assert.equal(focused, 1)
 })
 

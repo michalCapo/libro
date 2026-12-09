@@ -233,6 +233,18 @@ test('rendered preview scrolls with Vim keys and returns to the tree',t=>{
  f.keys(' p');f.reply({path:'example.md',text:'# Title'});f.keys(' f');assert.ok(f.w.document.activeElement===tree);
 });
 
+test('a preview page can send only reading keys, marked as preview keys',t=>{
+ const f=fixture(t);
+ f.reply({directory:true,entries:[{name:'example.md',path:'example.md',dir:false}]});f.w.document.querySelector('.ws-file-tree').focus();f.key('Enter');
+ f.reply({path:'example.md',text:'# Title',html:'<h1>Title</h1>'});f.keys(' p');
+ const frame=f.w.document.querySelector('.ws-file-media iframe');assert.ok(frame);
+ const seen=[],dispatch=frame.dispatchEvent.bind(frame);
+ frame.dispatchEvent=event=>{seen.push([event.key,event.ctrlKey,event.libroPreview]);return dispatch(event);};
+ for(const key of [{key:'Enter'},{key:' '},{key:'1',ctrlKey:true},{key:'w',metaKey:true},{key:'n',altKey:true},{key:'p'},{key:'j'},{key:'Escape'},{key:'d',ctrlKey:true}])
+  f.w.dispatchEvent(new f.w.MessageEvent('message',{data:{libroFilesKey:key},source:frame.contentWindow}));
+ assert.deepEqual(seen,[['j',false,true],['Escape',false,true],['d',true,true]]);
+});
+
 test('pending Vim commands keep e, pickers restore their opener and buttons keep Enter',t=>{
  const f=fixture(t);f.open();const count=f.calls.length,tree=f.w.document.querySelector('.ws-file-tree');
  f.keys('ge');f.keys('ye');assert.equal(f.calls.length,count);

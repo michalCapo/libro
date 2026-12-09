@@ -77,3 +77,66 @@ func TestBackendResumesHomeShellButLeavesApplicationsStopped(t *testing.T) {
 		t.Fatal("restoring a workspace started its application automatically")
 	}
 }
+
+// Slow Git or archive work must not block the user's other actions.
+func TestSlowWorkLetsOtherActionsRun(t *testing.T) {
+	backendActionMu.Lock()
+	ran := false
+	withoutActionLock(func() {
+		done := make(chan struct{})
+		go func() {
+			backendActionMu.Lock()
+			ran = true
+			backendActionMu.Unlock()
+			close(done)
+		}()
+		<-done
+	})
+	if backendActionMu.TryLock() {
+		t.Fatal("the caller lost backendActionMu after the slow work")
+	}
+	backendActionMu.Unlock()
+	if !ran {
+		t.Fatal("another action could not run during slow work")
+	}
+}
+
+// Reload detach must wait for an action currently inside withoutActionLock.
+func TestDrainActionsWaitsForUnlockedWork(t *testing.T) {
+	t.Cleanup(func() {
+		actionDrain.mu.Lock()
+		actionDrain.draining = false
+		actionDrain.mu.Unlock()
+	})
+	if !beginAction() {
+		t.Fatal("beginAction failed before drain")
+	}
+	inWork := make(chan struct{})
+	release := make(chan struct{})
+	drained := make(chan struct{})
+	go func() {
+		defer endAction()
+		backendActionMu.Lock()
+		defer backendActionMu.Unlock()
+		withoutActionLock(func() {
+			close(inWork)
+			<-release
+		})
+	}()
+	<-inWork
+	go func() {
+		drainActions()
+		close(drained)
+	}()
+	// Wait until drainActions rejects new actions.
+	for beginAction() {
+		endAction()
+	}
+	select {
+	case <-drained:
+		t.Fatal("drainActions returned while unlocked work was still running")
+	default:
+	}
+	close(release)
+	<-drained
+}

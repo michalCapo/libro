@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -115,5 +116,19 @@ func TestCodexPromptsFromRollout(t *testing.T) {
 	s.setAgentStatus("exited")
 	if len(s.agentPrompts) != 0 {
 		t.Fatalf("prompts kept after the agent exited: %q", s.agentPrompts)
+	}
+}
+
+func TestPromptHistoryStaysBounded(t *testing.T) {
+	var prompts []string
+	for i := range maxPrompts + 50 {
+		prompts = append(prompts, strconv.Itoa(i))
+	}
+	if kept := recentPrompts(prompts); len(kept) != maxPrompts || cap(kept) != maxPrompts || kept[len(kept)-1] != prompts[len(prompts)-1] {
+		t.Fatal("history must keep only the newest prompts in a detached slice")
+	}
+	large := strings.Repeat("x", maxPromptBytes/3)
+	if kept := recentPrompts([]string{"old", large, large, large}); len(kept) != 3 || kept[0] != large {
+		t.Fatal("history must stay within its size limit")
 	}
 }

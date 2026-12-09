@@ -203,11 +203,17 @@ func cleanFinishTarget(path string) error {
 	if status != "" {
 		return fmt.Errorf("the worktree at %s has uncommitted changes; commit or stash them first", path)
 	}
+	// One Git call names every marker of an unfinished operation, one per line.
+	args := []string{"rev-parse"}
 	for _, marker := range []string{"MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"} {
-		location, err := worktreeGit(path, "rev-parse", "--git-path", marker)
-		if err != nil {
-			return err
-		}
+		args = append(args, "--git-path", marker)
+	}
+	locations, err := worktreeGit(path, args...)
+	if err != nil {
+		return err
+	}
+	for location := range strings.Lines(locations) {
+		location = strings.TrimSpace(location)
 		if !filepath.IsAbs(location) {
 			location = filepath.Join(path, location)
 		}
@@ -371,8 +377,9 @@ func finishPRRepository(remote string) (string, error) {
 }
 
 // finishPreviewReply shows what finishing the thread would do.
+// The caller holds backendActionMu; Git runs without it.
 func finishPreviewReply(sid, name, base string) map[string]any {
-	info, err := inspectFinishThread(sm.Get(sid), name, base)
+	info, err := inspectThreadUnlocked(sid, name, base)
 	reply := map[string]any{"info": info}
 	if err != nil {
 		reply["error"] = err.Error()
@@ -387,9 +394,7 @@ func registerFinishThreadActions(app *r.App) {
 	registerWorkspaceAction(app, "thread.finish.preview", func(_ *r.Context, in actionThreadFinishPreviewInput) (r.Result, error) {
 		return clientScript("libroWorkspace.finishThreadPreview(props[0],props[1]);", in.Request, finishPreviewReply(inputSID(in.SID), in.Name, in.Base)), nil
 	})
-	registerWorkspaceAction(app, "thread.finish", func(_ *r.Context, in actionThreadFinishInput) (r.Result, error) {
-		worktreeFinishMu.Lock()
-		defer worktreeFinishMu.Unlock()
+	registerSerialAction(app, "thread.finish", &worktreeFinishMu, func(_ *r.Context, in actionThreadFinishInput) (r.Result, error) {
 		sid := inputSID(in.SID)
 		name := in.Name
 		base := in.Base
@@ -406,7 +411,7 @@ func registerFinishThreadActions(app *r.App) {
 			}
 			return clientScript("libroWorkspace.finishThreadResult(props[0],props[1]);", name, reply)
 		}
-		info, err := inspectFinishThread(sm.Get(sid), name, base)
+		info, err := inspectThreadUnlocked(sid, name, base)
 		if err != nil {
 			return finish(err, "", ""), nil
 		}
@@ -418,11 +423,23 @@ func registerFinishThreadActions(app *r.App) {
 	})
 }
 
+// inspectThreadUnlocked inspects a thread without holding backendActionMu, which the caller holds.
+func inspectThreadUnlocked(sid, name, base string) (info worktreeFinishPreview, err error) {
+	state := gitProjects(sid)
+	withoutActionLock(func() { info, err = inspectFinishThread(state, name, base) })
+	return info, err
+}
+
 // finishThread runs a reviewed finish. Conflict reports a failed local merge,
-// which leaves the thread open. The caller holds worktreeFinishMu.
+// which leaves the thread open. The caller holds worktreeFinishMu, then
+// backendActionMu, which the slow Git and gh steps release.
 // KeepOpen merges without cleanup, for agents: the user later removes the thread
 // with method cleanup, which works only while it is still that commit.
 func finishThread(sid string, info worktreeFinishPreview, method, sourceHead, targetHead, message, body string, keepOpen bool) (js r.Result, warning, url string, conflict bool, err error) {
+	return finishThreadMode(sid, info, method, sourceHead, targetHead, message, body, keepOpen, false)
+}
+
+func finishThreadMode(sid string, info worktreeFinishPreview, method, sourceHead, targetHead, message, body string, keepOpen, preserveOther bool) (js r.Result, warning, url string, conflict bool, err error) {
 	if sourceHead != info.SourceHead || method != "discard" && method != "cleanup" && targetHead != info.TargetHead {
 		return js, "", "", false, fmt.Errorf("the branches changed; refresh the preview and review again")
 	}
@@ -434,7 +451,7 @@ func finishThread(sid string, info worktreeFinishPreview, method, sourceHead, ta
 		return js, "", "", false, err
 	}
 	if method == "pr" {
-		url, err = createFinishPR(info, message, body)
+		withoutActionLock(func() { url, err = createFinishPR(info, message, body) })
 		return js, "", url, false, err
 	}
 	if method == "cleanup" {
@@ -448,7 +465,8 @@ func finishThread(sid string, info worktreeFinishPreview, method, sourceHead, ta
 			}
 		}
 	} else if method != "discard" {
-		if err = integrateFinishThread(info, method, message); err != nil {
+		withoutActionLock(func() { err = integrateFinishThread(info, method, message) })
+		if err != nil {
 			return js, "", "", true, err
 		}
 		if keepOpen {
@@ -459,7 +477,7 @@ func finishThread(sid string, info worktreeFinishPreview, method, sourceHead, ta
 			return js, "", "", false, err
 		}
 	}
-	js, warning, err = cleanupFinishedThread(sid, info, method == "discard")
+	js, warning, err = cleanupFinishedThread(sid, info, method == "discard", preserveOther)
 	return js, warning, "", false, err
 }
 
@@ -489,10 +507,13 @@ func checkThreadMerged(info worktreeFinishPreview) (string, error) {
 	return base, nil
 }
 
-func cleanupFinishedThread(sid string, info worktreeFinishPreview, discard bool) (r.Result, string, error) {
+func cleanupFinishedThread(sid string, info worktreeFinishPreview, discard, preserveOther bool) (r.Result, string, error) {
 	name := info.Name
 	applicationControlMu.Lock()
 	defer applicationControlMu.Unlock()
+	// Capture the desktop's active workspace now, after any unlocked Git work,
+	// so a user switch made during merge or inspection is never undone.
+	viewing := sm.Get(sid).ActiveProject
 	// Move shared applications back to Base before stopping this thread's panels.
 	restoreWorktreeProject(sm, sid, name)
 	js := r.Merge(switchToProjectName(sid, name), switchToProjectName(sid, info.Parent))
@@ -507,6 +528,13 @@ func cleanupFinishedThread(sid string, info worktreeFinishPreview, discard bool)
 		}
 	}
 	warning, err := removeFinishedWorktree(info, discard)
+	if preserveOther {
+		if viewing != name && sm.Get(sid).ActiveProject != viewing {
+			js = r.Merge(js, switchToProjectName(sid, viewing))
+		} else if viewing == name && err == nil {
+			js = js.Add(trustedResponse("if(window.libroWorkspace)libroWorkspace.threadRemoved();"))
+		}
+	}
 	if err != nil {
 		return js, "", err
 	}

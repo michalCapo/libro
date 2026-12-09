@@ -215,13 +215,13 @@ func controlApplication(sid, project, operation string) (r.Result, map[string]an
 
 		truncated := false
 		for _, id := range previous {
-			output, dropped := tm.Logs(id)
+			output, dropped := tm.Logs(id, logsTail)
 			logs.WriteString(output)
 			truncated = truncated || dropped
 		}
 		output := logs.String()
-		if len(output) > 64<<10 {
-			output, truncated = output[len(output)-(64<<10):], true
+		if len(output) > logsTail {
+			output, truncated = output[len(output)-logsTail:], true
 		}
 		return r.Result{}, map[string]any{"project": path, "configured": command != "", "status": status, "mode": settings.Mode, "port": port, "url": applicationURL(port), "logs": output, "truncated": truncated}, nil
 	}

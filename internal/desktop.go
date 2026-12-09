@@ -1,6 +1,7 @@
 package libro
 
 import (
+	"bufio"
 	"fmt"
 	"log"
 	"net"
@@ -8,13 +9,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 )
 
-// OpenDesktop opens the libro UI in an Electron window.
-// When the Electron window is closed, it sends on the returned channel
-// so the process can shut down.
-func OpenDesktop(url string) <-chan struct{} {
+// OpenDesktop opens the libro UI in an Electron window, which signs in with
+// the secret in its environment, or else in the default browser through a
+// one-time sign-in link. When the Electron window is closed, it sends on the
+// returned channel so the process can shut down.
+func OpenDesktop(auth *frontAuth) <-chan struct{} {
 	done := make(chan struct{})
 	projectRoot := findProjectRoot()
 	electron := ""
@@ -37,7 +40,11 @@ func OpenDesktop(url string) <-chan struct{} {
 	}
 
 	if electron == "" || projectRoot == "" {
-		if err := openBrowserWhenReady(url); err != nil {
+		link, err := auth.loginURL("localhost", "/")
+		if err == nil {
+			err = openBrowserWhenReady(link)
+		}
+		if err != nil {
 			log.Printf("[desktop] Electron unavailable and browser fallback failed: %v", err)
 		} else {
 			log.Println("[desktop] Electron unavailable; opened Libro in the default browser.")
@@ -50,7 +57,7 @@ func OpenDesktop(url string) <-chan struct{} {
 
 	cmd := exec.Command(electron, projectRoot, "--gtk-version=3")
 	cmd.Dir = projectRoot
-	cmd.Env = append(os.Environ(), "LIBRO_PORT="+Port())
+	cmd.Env = append(os.Environ(), "LIBRO_PORT="+Port(), authEnv+"="+auth.secret)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -138,7 +145,36 @@ func openBrowser(url string) error {
 	default:
 		cmd = exec.Command("xdg-open", url)
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
+
+// runnableExtensions run a program instead of opening a document. Keep in
+// sync with electron/main.js.
+var runnableExtensions = map[string]bool{}
+
+func init() {
+	for ext := range strings.FieldsSeq(`.app .appimage .application .appref-ms .bat .cmd .com .command .cpl .desktop .exe
+		.gadget .hta .inf .jar .js .jse .lnk .msc .msi .msp .pif .pkg .ps1 .psm1 .py .pyc .pyo .pyw .pyz .pyzw
+		.reg .scf .scr .sh .terminal .tool .url .vb .vbe .vbs .workflow .ws .wsf .wsh`) {
+		runnableExtensions[ext] = true
+	}
+}
+
+// openFile opens a document in its default application. Programs, launchers
+// and executable files would run instead, so they are refused.
+func openFile(path string) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if runnableExtensions[strings.ToLower(filepath.Ext(path))] || (runtime.GOOS != "windows" && !info.IsDir() && info.Mode().Perm()&0o111 != 0) {
+		return fmt.Errorf("will not open a program: %s", filepath.Base(path))
+	}
+	return openBrowser(path)
 }
 
 // findElectron returns the path to a locally installed Electron binary.
@@ -157,8 +193,8 @@ func findElectron() string {
 		}
 	}
 
-	// Check node_modules/.bin/electron relative to working directory
-	if wd, err := os.Getwd(); err == nil {
+	// Check node_modules/.bin/electron relative to a source checkout
+	if wd := devWorkingDir(); wd != "" {
 		candidate := filepath.Join(wd, "node_modules", ".bin", "electron"+ext)
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate
@@ -182,11 +218,36 @@ func findProjectRoot() string {
 			return exeDir
 		}
 	}
-	// Fallback to working directory
-	if wd, err := os.Getwd(); err == nil {
-		if hasElectronProject(wd) {
-			return wd
-		}
+	// Fallback to a source checkout
+	if wd := devWorkingDir(); hasElectronProject(wd) {
+		return wd
+	}
+	return ""
+}
+
+// devWorkingDir is the working directory when Libro runs from its own source
+// (go run, or LIBRO_DEV_DESKTOP=1). An installed Libro never runs the
+// package.json, electron/main.js or npm install of the folder it starts in.
+func devWorkingDir() string {
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	if os.Getenv("LIBRO_DEV_DESKTOP") == "1" {
+		return wd
+	}
+	exe, err := os.Executable()
+	if err != nil || !strings.Contains(filepath.ToSlash(exe), "/go-build") {
+		return ""
+	}
+	file, err := os.Open(filepath.Join(wd, "go.mod"))
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = file.Close() }()
+	scanner := bufio.NewScanner(file)
+	if scanner.Scan() && strings.TrimSpace(scanner.Text()) == "module libro" {
+		return wd
 	}
 	return ""
 }

@@ -171,7 +171,7 @@ func attachChild(sid string, child *childRecord) {
 	}
 }
 func childView(sid string, child *childRecord) map[string]any {
-	logs, truncated := tm.Logs(child.Agent)
+	logs, truncated := tm.Logs(child.Agent, logsTail)
 	if logs == "" && child.Attempt > 0 {
 		file, err := os.Open(filepath.Join(child.Results, fmt.Sprintf("attempt-%d.log", child.Attempt)))
 		if err == nil {
@@ -202,9 +202,9 @@ func refreshChild(child *childRecord) {
 	}
 }
 
+// controlChildren runs one child command. The caller holds childControlMu, then
+// backendActionMu, which cleanup releases while it archives the worktree.
 func controlChildren(sid, scope string, args childCommand) (r.Result, any, error) {
-	childControlMu.Lock()
-	defer childControlMu.Unlock()
 	owner := applicationPath(scope)
 	workspace, _, err := applicationProject(sm.Get(sid), scope)
 	if err != nil {
@@ -398,7 +398,7 @@ func launchChild(sid string, child *childRecord) (r.Result, error) {
 }
 
 func registerChildControl(app *r.App) {
-	registerWorkspaceAction(app, "children.control", func(_ *r.Context, in actionChildrenControlInput) (r.Result, error) {
+	registerSerialAction(app, "children.control", &childControlMu, func(_ *r.Context, in actionChildrenControlInput) (r.Result, error) {
 		request := in.Request
 		scope := in.Project
 		js, result, err := controlChildren(inputSID(in.SID), scope, in.Command)
@@ -476,6 +476,22 @@ func archiveChild(child *childRecord) error {
 	}
 	return os.Rename(target+".tmp", target)
 }
+
+// preserveChild keeps the child's files and commits before its worktree is removed.
+func preserveChild(child *childRecord) error {
+	if err := archiveChild(child); err != nil {
+		return err
+	}
+	bundle := filepath.Join(child.Results, "commits.bundle")
+	if fileExists(bundle) {
+		return nil
+	}
+	if _, err := worktreeGit(child.Root, "bundle", "create", bundle+".tmp", "refs/heads/"+child.Branch); err != nil {
+		return err
+	}
+	return os.Rename(bundle+".tmp", bundle)
+}
+
 func cleanupChild(sid string, child *childRecord) (r.Result, error) {
 	if child.Phase == "cleaned" {
 		return r.Result{}, nil
@@ -544,17 +560,10 @@ func cleanupChild(sid string, child *childRecord) (r.Result, error) {
 		}
 	}
 	if exists {
-		if err = archiveChild(child); err != nil {
+		// Archiving a large worktree is slow; childControlMu still guards this child.
+		withoutActionLock(func() { err = preserveChild(child) })
+		if err != nil {
 			return js, err
-		}
-		bundle := filepath.Join(child.Results, "commits.bundle")
-		if !fileExists(bundle) {
-			if _, err = worktreeGit(child.Root, "bundle", "create", bundle+".tmp", "refs/heads/"+child.Branch); err != nil {
-				return js, err
-			}
-			if err = os.Rename(bundle+".tmp", bundle); err != nil {
-				return js, err
-			}
 		}
 	}
 	child.Phase = "removing"

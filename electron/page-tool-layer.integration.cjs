@@ -8,12 +8,12 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({width:540,height:540,show:true,webPreferences:{backgroundThrottling:false,preload:path.join(__dirname,'webview-preload.js')}});
   try {
     const source = fs.readFileSync(path.join(__dirname, '../internal/components/browser.go'),'utf8');
-    const start = source.indexOf('var browserShortcutsScript =');
+    const start = source.indexOf('var browserShortcutsSource =');
     const end = source.indexOf('window.__libroOpenConsole =', start);
     // The page listens on window before Libro injects its script.
     await win.loadURL('data:text/html,' + encodeURIComponent('<dialog style="width:95vw;height:90vh;background:green"><button>Page popup</button></dialog><iframe></iframe><div id=host></div>' +
       '<script>host.attachShadow({mode:"open"}).innerHTML="<iframe></iframe>";window.pageSeen=[];for(const t of ["pointerdown","mousedown","click","keydown","keyup","focusin"])addEventListener(t,e=>pageSeen.push(t),true)</script>'));
-    await win.webContents.executeJavaScript(source.slice(start,end) + ';eval(browserShortcutsScript)');
+    await win.webContents.executeJavaScript(source.slice(start,end) + ';browserShortcutsSource("")');
     const frozen = await win.webContents.executeJavaScript(`(() => {
       const send = () => { const panel = document.querySelector('[popover]'); panel.shadowRoot.querySelector('textarea').value = 'x'; panel.shadowRoot.querySelector('.primary').click(); };
       window.__libroSetPageToolMode('area');

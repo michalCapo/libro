@@ -366,9 +366,10 @@ func workspaceAgents(state *AppState) map[string]map[string]string {
 		}
 	}
 	sm.mu.RUnlock()
+	running := tm.Statuses()
 	statuses := map[string]map[string]string{}
 	for _, agent := range agents {
-		status := tm.AgentStatus(agent.terminal)
+		status := running[agent.terminal]
 		if status == "" {
 			continue
 		}

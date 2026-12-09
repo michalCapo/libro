@@ -2,6 +2,7 @@ package components
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"runtime"
 	"strings"
@@ -18,17 +19,17 @@ func TestTerminalLogs(t *testing.T) {
 	session := &TerminalSession{log: log, connected: true}
 	session.broadcastOutput([]byte("stdout\r\nstderr\r\n"))
 	for range 2 {
-		if output, truncated := tm.Logs("app"); output != "stdout\r\nstderr\r\n" || truncated {
+		if output, truncated := tm.Logs("app", 0); output != "stdout\r\nstderr\r\n" || truncated {
 			t.Fatalf("logs are missing or consumed: %q %v", output, truncated)
 		}
 	}
 	session.broadcastOutput([]byte(strings.Repeat("x", terminalLogLimit)))
 	session.broadcastOutput([]byte("end"))
-	if output, truncated := tm.Logs("app"); len(output) != terminalLogLimit || !strings.HasSuffix(output, "end") || !truncated {
+	if output, truncated := tm.Logs("app", 0); len(output) != terminalLogLimit || !strings.HasSuffix(output, "end") || !truncated {
 		t.Fatal("logs must retain a bounded tail and report truncation")
 	}
 	tm.Stop("app")
-	if output, truncated := tm.Logs("app"); output != "" || truncated {
+	if output, truncated := tm.Logs("app", 0); output != "" || truncated {
 		t.Fatal("stop must clear logs even after the process exits")
 	}
 }
@@ -94,8 +95,27 @@ func TestTerminalReconnectReplay(t *testing.T) {
 	session.broadcastOutput([]byte(strings.Repeat("x", terminalLogLimit+100)))
 	session.broadcastOutput([]byte("recent output"))
 	output := receiveTerminalReplay(t, server)
-	if len(output) != terminalLogLimit || !strings.HasSuffix(output, "recent output") {
-		t.Fatal("reconnect replay must retain only the bounded recent output")
+	if len(output) != terminalReplayLimit || !strings.HasSuffix(output, "recent output") {
+		t.Fatal("reconnect replay must send only the bounded recent output")
+	}
+}
+
+func TestTerminalLogKeepsNewestOutputInOrder(t *testing.T) {
+	tm := NewTerminalManager()
+	log := &terminalLog{}
+	tm.logs["app"] = log
+	var want strings.Builder
+	for i := 0; want.Len() < terminalLogLimit+terminalLogLimit/2; i++ {
+		line := fmt.Sprintf("line %d\n", i)
+		want.WriteString(line)
+		log.append([]byte(line))
+	}
+	all := want.String()
+	if output, truncated := tm.Logs("app", 0); output != all[len(all)-terminalLogLimit:] || !truncated {
+		t.Fatal("the log lost the order or the newest output after wrapping")
+	}
+	if output, truncated := tm.Logs("app", 100); output != all[len(all)-100:] || !truncated {
+		t.Fatal("a limited request must return only the newest bytes")
 	}
 }
 
@@ -165,11 +185,25 @@ func TestTerminalLogsSurviveExit(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("process did not exit")
 	}
-	output, truncated := tm.Logs("app")
+	output, truncated := tm.Logs("app", 0)
 	if tm.IsRunning("app") || !strings.Contains(output, "stdout") || !strings.Contains(output, "stderr") || truncated {
 		t.Fatalf("exited process lost output: %q %v", output, truncated)
 	}
-	if other, _ := tm.Logs("other"); other != "" {
+	if other, _ := tm.Logs("other", 0); other != "" {
 		t.Fatal("logs leaked to another terminal")
+	}
+}
+
+func TestStatusesListOnlyRunningTerminals(t *testing.T) {
+	tm := NewTerminalManager()
+	tm.sessions["agent"] = &TerminalSession{agentStatus: "working"}
+	tm.sessions["shell"] = &TerminalSession{}
+	tm.sessions["ended"] = &TerminalSession{closed: true, agentStatus: "done"}
+	statuses := tm.Statuses()
+	if len(statuses) != 2 || statuses["agent"] != "working" {
+		t.Fatalf("statuses = %v", statuses)
+	}
+	if _, running := statuses["shell"]; !running {
+		t.Fatal("a running shell is missing")
 	}
 }

@@ -159,29 +159,45 @@ type secretRedactor struct {
 }
 
 func (r *secretRedactor) feed(data []byte, final bool) []byte {
+	if len(r.secrets) == 0 {
+		return data
+	}
 	r.pending = append(r.pending, data...)
 	var out []byte
-	for len(r.pending) > 0 {
-		partial := false
-		matched := 0
+	for {
+		// Output up to a tail that may still grow into a secret, or the first secret before it.
+		hold := len(r.pending)
+		if !final {
+			hold -= r.secretPrefix()
+		}
+		at, length := -1, 0
 		for _, secret := range r.secrets {
-			if bytes.HasPrefix(r.pending, secret) && len(secret) > matched {
-				matched = len(secret)
-			}
-			if !final && len(r.pending) < len(secret) && bytes.HasPrefix(secret, r.pending) {
-				partial = true
+			i := bytes.Index(r.pending, secret)
+			if len(secret) > 0 && i >= 0 && (at < 0 || i < at || i == at && len(secret) > length) {
+				at, length = i, len(secret)
 			}
 		}
-		if partial {
-			break
+		if at < 0 || at >= hold {
+			out = append(out, r.pending[:hold]...)
+			r.pending = append(r.pending[:0], r.pending[hold:]...)
+			return out
 		}
-		if matched > 0 {
-			out = append(out, []byte("[REDACTED]")...)
-			r.pending = r.pending[matched:]
-			continue
-		}
-		out = append(out, r.pending[0])
-		r.pending = r.pending[1:]
+		out = append(out, r.pending[:at]...)
+		out = append(out, "[REDACTED]"...)
+		r.pending = r.pending[at+length:]
 	}
-	return out
+}
+
+// secretPrefix is the length of the longest pending tail that begins some secret.
+func (r *secretRedactor) secretPrefix() int {
+	held := 0
+	for _, secret := range r.secrets {
+		for n := min(len(secret)-1, len(r.pending)); n > held; n-- {
+			if bytes.HasPrefix(secret, r.pending[len(r.pending)-n:]) {
+				held = n
+				break
+			}
+		}
+	}
+	return held
 }

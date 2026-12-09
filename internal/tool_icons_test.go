@@ -70,6 +70,10 @@ func TestToolIconCache(t *testing.T) {
 	}))
 	defer server.Close()
 	p := Plugin{ID: "custom-tool-cache", Name: "Cache", Type: AppTypeURL, Dock: "right", URL: server.URL}
+	if toolIcon(p) != "" {
+		t.Fatal("a lookup waited for the network")
+	}
+	toolIconWork.Wait()
 	first := toolIcon(p)
 	count := requests
 	if first == "" {
@@ -77,5 +81,12 @@ func TestToolIconCache(t *testing.T) {
 	}
 	if toolIcon(p) != first || requests != count {
 		t.Fatal("icon was not reused from cache")
+	}
+	// After a restart the icon comes from the disk cache.
+	toolIconMu.Lock()
+	clear(toolIcons)
+	toolIconMu.Unlock()
+	if toolIcon(p) != first || requests != count {
+		t.Fatal("icon was not reused from the disk cache")
 	}
 }

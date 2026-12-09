@@ -1,12 +1,14 @@
 package libro
 
 import (
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -112,12 +114,38 @@ func loadPlugins(dir string) []Plugin {
 	return result
 }
 
-func plugins() (result []Plugin) {
-	defer func() {
-		for i := range result {
-			result[i].Icon = toolIcon(result[i])
+// pluginCache holds the plugin list read from one database, so metadata lookups
+// such as isAgentApp never touch SQLite, the disk or the network.
+var pluginCache struct {
+	sync.Mutex
+	db   *sql.DB
+	list []Plugin
+}
+
+// invalidatePlugins makes the next plugins call read the settings again.
+func invalidatePlugins() {
+	pluginCache.Lock()
+	pluginCache.list = nil
+	pluginCache.Unlock()
+}
+
+func plugins() []Plugin {
+	dbMu.Lock()
+	current := db
+	dbMu.Unlock()
+	pluginCache.Lock()
+	defer pluginCache.Unlock()
+	if pluginCache.list == nil || pluginCache.db != current {
+		list := loadPluginSettings()
+		for i := range list {
+			list[i].Icon = toolIcon(list[i])
 		}
-	}()
+		pluginCache.list, pluginCache.db = list, current
+	}
+	return slices.Clone(pluginCache.list)
+}
+
+func loadPluginSettings() (result []Plugin) {
 	pluginOnce.Do(func() {
 		dir, err := libroDataDir()
 		if err != nil {

@@ -1,5 +1,12 @@
 (function () {
   const states = new Map();
+  // A panel reloads only while the window is visible and the panel is shown and idle.
+  // Do not require document.hasFocus(): focusing an Electron <webview> blurs the host document.
+  const canRefresh = s => !document.hidden && s.el.isConnected && s.el.getClientRects().length > 0 && !s.picker && !s.pending.size;
+  // Returning to the window shows changes made meanwhile at once.
+  const resume = () => states.forEach(s => { if (canRefresh(s)) refresh(s); });
+  window.addEventListener('focus', resume);
+  document.addEventListener('visibilitychange', resume);
   // Tokens are unique across mounts, so a reply to a removed panel never matches its replacement.
   let sequence = 0;
   const shortcutHelp = [
@@ -736,8 +743,7 @@
       s.refreshTimer=setInterval(()=>{
         // Replies lost to a dropped connection must not stop refreshing.
         for(const [token,item] of s.pending)if(Date.now()-(item.seen??=Date.now())>30000)s.pending.delete(token);
-        if(document.hidden || !el.isConnected || !el.getClientRects().length || s.picker || s.pending.size)return;
-        refresh(s);
+        if(canRefresh(s))refresh(s);
       },3000);
     });
   }
@@ -898,16 +904,14 @@
     }
   }
   // Runs inside the sandboxed preview, which cannot reach the workspace. It posts
-  // shortcut and Vim keys, which are replayed on the iframe element for the
-  // workspace handlers, and applies the scroll steps the workspace sends back.
+  // reading keys, which are replayed on the iframe element for the Files
+  // panel, and applies the scroll steps the workspace sends back.
   function previewScript(start) {
     const typing=target=>!!target.closest?.('input,textarea,select,[contenteditable]');
     addEventListener('keydown',e=>{
       const editing=typing(e.target);
       if(editing && e.key==='Escape'){e.target.blur();return;}
-      if(!e.ctrlKey && !e.metaKey && !e.altKey && (editing || e.key.length!==1 && e.key!=='Escape'))return;
-      // Ctrl+A selects the agent panel, so it must not also select the page text.
-      if(e.key===' ' || e.ctrlKey && e.key.toLowerCase()==='a')e.preventDefault();
+      if(editing || e.altKey || e.metaKey || (e.ctrlKey ? !['d','u'].includes(e.key) : !/^(Escape|[jkgG])$/.test(e.key)))return;
       parent.postMessage({libroFilesKey:{key:e.key,code:e.code,ctrlKey:e.ctrlKey,metaKey:e.metaKey,altKey:e.altKey,shiftKey:e.shiftKey,repeat:e.repeat,typing:editing}},'*');
     },true);
     // Scroll the scrollable box under focus or at the centre, else the page.
@@ -924,6 +928,13 @@
     if(start)addEventListener('load',()=>scrollTo(start[0],start[1]));
     addEventListener('scroll',()=>parent.postMessage({libroFilesPosition:[scrollX,scrollY]},'*'));
   }
+  // A preview shows any HTML file, whose scripts can post any message: only
+  // reading keys pass, never Enter, Space commands or workspace shortcuts.
+  function previewKeyAllowed(key) {
+    if (typeof key.key !== 'string' || key.altKey || key.metaKey) return false;
+    if (key.ctrlKey) return key.key === 'd' || key.key === 'u';
+    return /^(Escape|Arrow(Up|Down|Left|Right)|Page(Up|Down)|Home|End|[jkgG])$/.test(key.key);
+  }
   const previewKeys = start => '<script>('+previewScript+')('+JSON.stringify(start)+');<\/script>';
   window.addEventListener('message', event => {
     const at = event.data?.libroFilesPosition;
@@ -934,10 +945,11 @@
       return;
     }
     const key = event.data?.libroFilesKey;
-    if (!key) return;
+    if (!key || !previewKeyAllowed(key)) return;
     const frame = [...document.querySelectorAll('[data-files] .ws-file-media iframe')].find(item => item.contentWindow === event.source);
-    const {typing,...init}=key,replay=new KeyboardEvent('keydown', {...init, bubbles:true, cancelable:true});
-    replay.libroTyping=typing;frame?.dispatchEvent(replay);
+    const replay=new KeyboardEvent('keydown', {key:key.key, code:String(key.code || ''), ctrlKey:!!key.ctrlKey, shiftKey:!!key.shiftKey, repeat:!!key.repeat, bubbles:true, cancelable:true});
+    // Workspace shortcuts ignore replayed keys; only the Files panel reads them.
+    replay.libroTyping=!!key.typing;replay.libroPreview=true;frame?.dispatchEvent(replay);
   });
   function focus(el) {
     const s=states.get(el.dataset.files),saved=s?.el===el && s.focused;

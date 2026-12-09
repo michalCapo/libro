@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -18,7 +19,7 @@ import (
 
 // holderProtocol changes whenever the server and holder stop understanding
 // each other. A server with another protocol needs a full restart of Libro.
-const holderProtocol = 1
+const holderProtocol = 2
 
 // holderEvent reports what happened in a terminal while the server may be away.
 type holderEvent struct {
@@ -46,6 +47,8 @@ type holderTerminalID struct {
 	ID    string        `json:"id"`
 	Run   uint64        `json:"run,omitempty"`
 	Stall time.Duration `json:"stall,omitempty"`
+	// MaxBytes limits logs to the newest output.
+	MaxBytes int `json:"maxBytes,omitempty"`
 }
 
 // holderReply carries the answers that are more than one value.
@@ -129,6 +132,8 @@ func (h *holder) rpcHandler() http.Handler {
 			h.tm.StopAll()
 		case "running-ids":
 			result = h.tm.Running()
+		case "status-all":
+			result = h.tm.Statuses()
 		case "resume":
 			h.tm.Resume()
 		case "events-wait":
@@ -206,7 +211,7 @@ func (h *holder) terminalCall(call string, args holderTerminalID) any {
 	case "agent-status":
 		return h.tm.AgentStatus(args.ID)
 	case "logs":
-		output, truncated := h.tm.Logs(args.ID)
+		output, truncated := h.tm.Logs(args.ID, args.MaxBytes)
 		return holderReply{Text: output, OK: truncated}
 	case "managed-status":
 		state, found := h.tm.ManagedStatus(args.ID, args.Stall)
@@ -220,7 +225,8 @@ func (h *holder) terminalCall(call string, args holderTerminalID) any {
 // holderTerminals is the server's side of the holder's terminals.
 type holderTerminals struct {
 	url, token string
-	client     *http.Client
+	// Client gives up on a stuck holder; events waits without a limit for the long poll.
+	client, events *http.Client
 
 	reportMu  sync.Mutex
 	reporters map[string]func(string)
@@ -235,11 +241,15 @@ type holderTerminals struct {
 func newHolderTerminals(url, token string) *holderTerminals {
 	return &holderTerminals{
 		url: url, token: token,
-		client:      &http.Client{Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 16}},
+		client:      &http.Client{Timeout: holderCallTimeout, Transport: &http.Transport{Proxy: nil, MaxIdleConnsPerHost: 16}},
+		events:      &http.Client{Transport: &http.Transport{Proxy: nil}},
 		reporters:   make(map[string]func(string)),
 		titleSignal: make(chan struct{}, 1), statusSignal: make(chan struct{}, 1),
 	}
 }
+
+// holderCallTimeout bounds one call, so a stuck holder cannot hold a server lock forever.
+const holderCallTimeout = time.Minute
 
 // errHolderGone means the holder process ended; its terminals ended with it.
 var errHolderGone = errors.New("libro holder is gone")
@@ -254,7 +264,14 @@ func (t *holderTerminals) call(name string, args, result any) error {
 		return err
 	}
 	req.Header.Set("Authorization", "Bearer "+t.token)
-	response, err := t.client.Do(req)
+	client := t.client
+	if name == "events-wait" {
+		client = t.events
+	}
+	response, err := client.Do(req)
+	if os.IsTimeout(err) {
+		return fmt.Errorf("libro holder did not answer %s: %w", name, err)
+	}
 	if err != nil {
 		return errHolderGone
 	}
@@ -368,9 +385,15 @@ func (t *holderTerminals) AgentStatus(id string) string {
 	return status
 }
 
-func (t *holderTerminals) Logs(id string) (string, bool) {
+func (t *holderTerminals) Statuses() map[string]string {
+	var statuses map[string]string
+	t.do("status-all", nil, &statuses)
+	return statuses
+}
+
+func (t *holderTerminals) Logs(id string, maxBytes int) (string, bool) {
 	var reply holderReply
-	t.do("logs", holderTerminalID{ID: id}, &reply)
+	t.do("logs", holderTerminalID{ID: id, MaxBytes: maxBytes}, &reply)
 	return reply.Text, reply.OK
 }
 

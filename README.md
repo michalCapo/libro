@@ -85,9 +85,10 @@ and English speech. Allow microphone access when your system asks.
 
 ### Phone access
 
-Libro has no login and accepts only requests addressed to `localhost` or
-`127.0.0.1`. A private [Vemari](https://vemari.one) share keeps both rules and
-makes Libro available on an Android phone:
+Libro accepts only requests addressed to `localhost` or `127.0.0.1`, and only
+from its desktop window or from a browser signed in with a one-time link. A
+private [Vemari](https://vemari.one) share keeps both rules and makes Libro
+available on an Android phone:
 
 1. On the computer, share Libro's port:
 
@@ -96,8 +97,13 @@ makes Libro available on an Android phone:
    ```
 
 2. In the Vemari Android app, paste the token or scan its QR code.
-3. Open the address shown in the app, such as `http://127.0.0.1:8100`, in the
-   phone's browser.
+3. On the computer, run `libro url`. It prints a sign-in link, such as
+   `http://127.0.0.1:8100/_libro/auth?code=…`, that works once within 10 minutes.
+4. Open this link in the phone's browser. The phone stays signed in until Libro
+   restarts; after a restart, a new link is required.
+
+`libro --no-desktop` prints such a link when it starts, for a browser on the
+computer.
 
 A phone opens Libro's phone page (`/m`). It lists the threads that have open
 panels as cards like the desktop sidebar: number, description, project and
@@ -121,9 +127,9 @@ phone; the desktop lists it, but stays on its current thread.
 
 The phone page does not switch what the desktop window shows. A terminal takes
 the size of the device that typed in it last, and returns to the desktop size
-when the phone leaves it. Browser and other panels need the desktop app. Anyone with the token can
-run commands on the computer, so keep it private. Do not use `--public`: a
-public address would expose Libro without a login, and Libro rejects it.
+when the phone leaves it. Browser and other panels need the desktop app. Anyone with the token and a sign-in
+link can run commands on the computer, so keep both private. Do not use
+`--public`: Libro rejects public addresses.
 
 ## Development instances
 

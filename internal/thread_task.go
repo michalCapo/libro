@@ -11,7 +11,6 @@ import (
 	"html"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -326,7 +325,10 @@ func taskImageURL(value string, base *url.URL) string {
 func fetchTaskImages(ctx context.Context, addresses []string, base *url.URL) map[string]string {
 	ctx, cancel := context.WithTimeout(ctx, taskImageTime)
 	defer cancel()
-	client := &http.Client{Transport: taskTransport(base)}
+	// Only an explicitly local task host and port may reach non-public IPs.
+	transport := publicTransport(base)
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
 	var mu sync.Mutex
 	var total int
 	result := map[string]string{}
@@ -356,30 +358,6 @@ func fetchTaskImages(ctx context.Context, addresses []string, base *url.URL) map
 	close(queue)
 	wg.Wait()
 	return result
-}
-
-// taskTransport reaches local and private addresses only on the task's own
-// host, so a page cannot make Libro call other services on this network.
-func taskTransport(base *url.URL) *http.Transport {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	transport := &http.Transport{Proxy: nil, TLSHandshakeTimeout: 5 * time.Second}
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, err
-		}
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil || len(ips) == 0 {
-			return nil, fmt.Errorf("cannot resolve %s", host)
-		}
-		ip := ips[0].IP
-		trusted := base != nil && strings.EqualFold(base.Hostname(), host)
-		if !trusted && (ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()) {
-			return nil, fmt.Errorf("image address %s is on a local network", host)
-		}
-		return dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-	}
-	return transport
 }
 
 func fetchTaskImage(ctx context.Context, client *http.Client, address string) ([]byte, string) {

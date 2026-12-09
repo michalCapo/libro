@@ -225,7 +225,7 @@ func TestOllamaClaudeActivity(t *testing.T) {
 			defer activity.cleanup()
 			executable, _ := os.Executable()
 			mcp, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{"libro": map[string]any{"command": executable, "args": []string{"mcp"}}}})
-			want := agentExitCommand(test.prefix + " --settings " + shellQuote(filepath.Join(activity.dir, "claude.json")) + " --mcp-config " + shellQuote(string(mcp)) + " --append-system-prompt " + shellQuote(AgentInstructions) + test.suffix)
+			want := agentExitCommand(test.prefix + " --settings " + ShellQuote(filepath.Join(activity.dir, "claude.json")) + " --mcp-config " + ShellQuote(string(mcp)) + " --append-system-prompt " + ShellQuote(AgentInstructions) + test.suffix)
 			if command != want || activity.kind != "claude" {
 				t.Fatalf("launch = %q, want %q", command, want)
 			}
@@ -429,5 +429,36 @@ func TestAgentSessionCapture(t *testing.T) {
 	s.readAgentSession()
 	if !reflect.DeepEqual(got, []string{id, "claude-session"}) {
 		t.Fatalf("hook session reports = %v", got)
+	}
+}
+
+func TestRolloutTurnReadsAppendedLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout.jsonl")
+	appendLine := func(line string) {
+		t.Helper()
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = file.WriteString(line)
+		if closeErr := file.Close(); err != nil || closeErr != nil {
+			t.Fatal(err, closeErr)
+		}
+	}
+	appendLine(`{"type":"event_msg","payload":{"type":"task_started"}}` + "\n")
+	if !rolloutTurnRunning(path) {
+		t.Fatal("a started turn is not running")
+	}
+	appendLine(`{"type":"event_msg","payload":{"type":"token_count"}}` + "\n")
+	if !rolloutTurnRunning(path) {
+		t.Fatal("other events ended the turn")
+	}
+	appendLine(`{"type":"event_msg","payload":{"type":"task_complete"}}` + "\n" + `{"type":"event_msg","payload":{"type":"task_star`)
+	if rolloutTurnRunning(path) {
+		t.Fatal("a completed turn still runs")
+	}
+	appendLine(`ted"}}` + "\n")
+	if !rolloutTurnRunning(path) {
+		t.Fatal("a turn split across writes was missed")
 	}
 }

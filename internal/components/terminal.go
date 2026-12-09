@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -25,22 +26,26 @@ import (
 
 // WatchGnomeTheme starts a background goroutine that calls onChange every
 // time GNOME's color-scheme setting flips between light and dark variants.
-// No-op if gsettings is unavailable (non-GNOME desktops).
-func WatchGnomeTheme(onChange func()) {
+// No-op if gsettings is unavailable (non-GNOME desktops). Stop ends the
+// gsettings process and waits for it, so a replaced server leaves none behind.
+func WatchGnomeTheme(onChange func()) (stop func()) {
+	stop = func() {}
 	if _, err := exec.LookPath("gsettings"); err != nil {
-		return
+		return stop
 	}
+	cmd := exec.Command("gsettings", "monitor", "org.gnome.desktop.interface", "color-scheme")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		log.Printf("terminal theme watcher: stdout pipe failed: %v", err)
+		return stop
+	}
+	if err := cmd.Start(); err != nil {
+		log.Printf("terminal theme watcher: start failed: %v", err)
+		return stop
+	}
+	done := make(chan struct{})
 	go func() {
-		cmd := exec.Command("gsettings", "monitor", "org.gnome.desktop.interface", "color-scheme")
-		stdout, err := cmd.StdoutPipe()
-		if err != nil {
-			log.Printf("terminal theme watcher: stdout pipe failed: %v", err)
-			return
-		}
-		if err := cmd.Start(); err != nil {
-			log.Printf("terminal theme watcher: start failed: %v", err)
-			return
-		}
+		defer close(done)
 		buf := make([]byte, 4096)
 		for {
 			n, err := stdout.Read(buf)
@@ -52,6 +57,14 @@ func WatchGnomeTheme(onChange func()) {
 			}
 		}
 	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = cmd.Process.Kill()
+			<-done
+			_ = cmd.Wait()
+		})
+	}
 }
 
 // userShell returns the user's $SHELL if set and available, otherwise "bash".
@@ -96,14 +109,14 @@ func UserShellBase() string {
 	return filepath.Base(userShell())
 }
 
-// shellQuote escapes a string for safe use as a single shell argument.
-func shellQuote(s string) string {
+// ShellQuote escapes a string for safe use as a single shell argument.
+func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 // CommandWithFile appends a local path as one shell argument.
 func CommandWithFile(command, path string) string {
-	return command + " " + shellQuote(path)
+	return command + " " + ShellQuote(path)
 }
 
 // ErrTerminalsStopped is returned for launches between StopAll and Resume,
@@ -511,7 +524,7 @@ func mergeEnvironment(base, overrides []string) []string {
 
 // The shell stays alive after commands finish, so session existence is not activity.
 func (s *TerminalSession) watchProcessActivity() {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(processActivityInterval())
 	defer ticker.Stop()
 	for {
 		status := "idle"
@@ -547,15 +560,15 @@ func terminalCommand(command, shell string) *exec.Cmd {
 var BundledToolsDir string
 
 func terminalShellScript(command, shell string) string {
-	script := command + "; exec " + shellQuote(shell)
+	script := command + "; exec " + ShellQuote(shell)
 	if BundledToolsDir == "" {
 		return script
 	}
 	switch filepath.Base(shell) {
 	case "bash", "zsh", "sh", "dash", "ksh", "mksh":
-		return `PATH="$PATH":` + shellQuote(BundledToolsDir) + "; " + script
+		return `PATH="$PATH":` + ShellQuote(BundledToolsDir) + "; " + script
 	case "fish":
-		return "set -gx PATH $PATH " + shellQuote(BundledToolsDir) + "; " + script
+		return "set -gx PATH $PATH " + ShellQuote(BundledToolsDir) + "; " + script
 	}
 	return script
 }
@@ -816,6 +829,23 @@ func (tm *TerminalManager) IsRunning(id string) bool {
 	return s != nil && !s.isClosed()
 }
 
+// Statuses maps each running terminal to its agent status, empty for a plain
+// shell, so callers check many panels with one request to the holder.
+func (tm *TerminalManager) Statuses() map[string]string {
+	tm.mu.Lock()
+	sessions := maps.Clone(tm.sessions)
+	tm.mu.Unlock()
+	statuses := make(map[string]string, len(sessions))
+	for id, s := range sessions {
+		s.mu.Lock()
+		if !s.closed {
+			statuses[id] = s.agentStatus
+		}
+		s.mu.Unlock()
+	}
+	return statuses
+}
+
 // AgentStatus is the last agent state of a running terminal: idle, working or done.
 func (tm *TerminalManager) AgentStatus(id string) string {
 	s := tm.session(id)
@@ -875,12 +905,15 @@ func (s *TerminalSession) close(killProcess bool) {
 }
 
 func (s *TerminalSession) addClient(c *terminalClient) {
+	// Same lock order as broadcastOutput: the log, then the session. The log lock
+	// covers the snapshot and joining, so each chunk is replayed or sent live, once.
+	if s.log != nil {
+		s.log.mu.Lock()
+	}
 	s.mu.Lock()
 	output := s.pendingOutput
 	if s.replayOutput && s.log != nil {
-		s.log.mu.Lock()
-		output = append([]byte(nil), s.log.data...)
-		s.log.mu.Unlock()
+		output = s.log.tailLocked(terminalReplayLimit)
 	}
 	// Kept output may have lost the start of a full-screen program.
 	if s.altScreen {
@@ -893,6 +926,9 @@ func (s *TerminalSession) addClient(c *terminalClient) {
 	s.pendingOutput = nil
 	s.connected = true
 	s.clients[c] = true
+	if s.log != nil {
+		s.log.mu.Unlock()
+	}
 	status := s.agentStatus
 	if s.processStatus != "" {
 		_ = c.send(terminalWSMessage{Type: "process-status", Data: s.processStatus})
@@ -1024,11 +1060,12 @@ func (s *TerminalSession) broadcastOutput(data []byte) {
 	if len(data) == 0 {
 		return
 	}
-	s.mu.Lock()
-	// Reconnect snapshots and live client selection must observe the same chunk.
+	// Reconnect snapshots and live client selection must observe the same chunk,
+	// so the log lock spans both; the session lock stays free while the log grows.
 	if s.log != nil {
-		s.log.append(data)
+		s.log.mu.Lock()
 	}
+	s.mu.Lock()
 	if !s.connected && !s.replayOutput {
 		s.pendingOutput = append(s.pendingOutput, data...)
 		if len(s.pendingOutput) > terminalOutputMaxBatch {
@@ -1040,6 +1077,10 @@ func (s *TerminalSession) broadcastOutput(data []byte) {
 		clients = append(clients, c)
 	}
 	s.mu.Unlock()
+	if s.log != nil {
+		s.log.appendLocked(data)
+		s.log.mu.Unlock()
+	}
 	payload := make([]byte, len(data)+1)
 	payload[0] = terminalBinaryDataFrame
 	copy(payload[1:], data)

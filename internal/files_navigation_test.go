@@ -243,3 +243,23 @@ func TestNavigationIncludesSourceContext(t *testing.T) {
 		t.Fatalf("wrong context: %+v", result.Matches[0])
 	}
 }
+
+func TestNavigationStampChangesOnlyWithTheFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "main.go")
+	if err := os.WriteFile(path, []byte("package main\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stamp := navigationStamp(path)
+	if stamp == "" || navigationStamp(path) != stamp {
+		t.Fatal("an unchanged file has no stable stamp")
+	}
+	if err := os.WriteFile(path, []byte("package main\n\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if navigationStamp(path) == stamp {
+		t.Fatal("an edited file kept its stamp")
+	}
+	if navigationStamp(filepath.Dir(path)) != "" {
+		t.Fatal("a directory was treated as a file")
+	}
+}

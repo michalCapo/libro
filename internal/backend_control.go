@@ -105,16 +105,29 @@ func backendControlHandler(app *r.App, token, sid string) http.Handler {
 			command.task, err = prepareThreadTask(request.Context(), command.Thread.File, command.Thread.URL)
 		}
 		if err == nil {
-			backendActionMu.Lock()
-			var patch r.Result
-			// A caller that gave up while waiting may already have used a fallback.
-			if err = request.Context().Err(); err == nil {
-				patch, result, err = dispatchBackendCommand(sid, command)
+			if !beginAction() {
+				err = errServerDetaching
+			} else {
+				// Thread and child commands release backendActionMu for slow work; their own lock comes first.
+				serial := serialCommandMutex(command)
+				if serial != nil {
+					serial.Lock()
+				}
+				backendActionMu.Lock()
+				var patch r.Result
+				// A caller that gave up while waiting may already have used a fallback.
+				if err = request.Context().Err(); err == nil {
+					patch, result, err = dispatchBackendCommand(sid, command)
+				}
+				if broadcastErr := app.Broadcast(patch); broadcastErr != nil {
+					log.Printf("libro: backend control update: %v", broadcastErr)
+				}
+				backendActionMu.Unlock()
+				if serial != nil {
+					serial.Unlock()
+				}
+				endAction()
 			}
-			if broadcastErr := app.Broadcast(patch); broadcastErr != nil {
-				log.Printf("libro: backend control update: %v", broadcastErr)
-			}
-			backendActionMu.Unlock()
 		}
 		reply := map[string]any{"result": result}
 		if err != nil {
@@ -140,6 +153,17 @@ type backendCommand struct {
 
 // dispatchBackendCommand operates on the persistent backend workspace. It does not
 // need a browser, and lifecycle commands do not select a different workspace.
+// serialCommandMutex is the lock taken before backendActionMu for commands that release it.
+func serialCommandMutex(command backendCommand) *sync.Mutex {
+	switch {
+	case command.Action == "children":
+		return &childControlMu
+	case command.Action == "thread" && command.Thread.Action != "describe" && command.Thread.Action != "task":
+		return &worktreeFinishMu
+	}
+	return nil
+}
+
 func dispatchBackendCommand(sid string, command backendCommand) (r.Result, any, error) {
 	if sid == "" {
 		return r.Result{}, nil, errors.New("libro backend workspace is unavailable")

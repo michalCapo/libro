@@ -2,9 +2,44 @@ package libro
 
 import (
 	"database/sql"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
+
+func TestProjectDirIsOneShellArgument(t *testing.T) {
+	dir := "/tmp/a'b $(printf INJECTED >&2); `printf INJECTED >&2`"
+	want := `nvim '/tmp/a'"'"'b $(printf INJECTED >&2); ` + "`printf INJECTED >&2`'"
+	for _, template := range []string{"nvim __dir__", `nvim "__dir__"`, "nvim '__dir__'"} {
+		if got := withProjectDir(template, dir); got != want {
+			t.Fatalf("withProjectDir(%q) = %s, want %s", template, got, want)
+		}
+	}
+	if runtime.GOOS == "windows" {
+		return
+	}
+	for _, template := range []string{
+		`printf '%s' __dir__`,
+		`printf '%s' "__dir__"`,
+		`printf '%s' '__dir__'`,
+		`printf '%s' "pre/__dir__/post"`,
+		`printf '%s' 'pre/__dir__/post'`,
+	} {
+		cmd := exec.Command("bash", "--noprofile", "--norc", "-c", withProjectDir(template, dir))
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%q failed: %v (%s)", template, err, out)
+		}
+		expected := dir
+		if template[len(template)-5:len(template)-1] == "post" {
+			expected = "pre/" + dir + "/post"
+		}
+		if string(out) != expected {
+			t.Fatalf("%q produced %q, want %q", template, string(out), expected)
+		}
+	}
+}
 
 func TestProjectCommandPersistence(t *testing.T) {
 	original := db

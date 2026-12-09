@@ -1392,8 +1392,9 @@
   }
   new MutationObserver(() => requestAnimationFrame(renderThreadChips)).observe(root.querySelector('.ws-navigation'), {childList:true, subtree:true, attributes:true, attributeFilter:['data-project-shortcut', 'data-agent-status', 'aria-current']});
   let queued = false;
+  // Terminal output changes the page constantly but never a panel, so it is skipped first.
   const observer = new MutationObserver(records => {
-    if (records.some(record => (record.type === 'attributes' && record.target.matches('[data-app-id]')) || [...record.addedNodes, ...record.removedNodes].some(n => n.nodeType === 1 && (n.matches('[data-app-id], [data-workspace-project], .ws-project, #top-bar') || n.querySelector('[data-app-id], [data-workspace-project]'))))) schedule();
+    if (records.some(record => !record.target.closest?.('[data-terminal], #libro-action-effects') && ((record.type === 'attributes' && record.target.matches('[data-app-id]')) || [...record.addedNodes, ...record.removedNodes].some(n => n.nodeType === 1 && (n.matches('[data-app-id], [data-workspace-project], .ws-project, #top-bar') || n.querySelector('[data-app-id], [data-workspace-project]')))))) schedule();
   });
   function schedule() { if (!queued) { queued = true; requestAnimationFrame(() => { queued = false; refresh(); }); } }
   // Replacing a project's DOM can reset its hidden styles. Always reconcile
@@ -1603,6 +1604,8 @@
       else if (shortcut(event)) setShortcutValue(input, shortcut(event));
       return;
     }
+    // Keys replayed from a file preview come from a page that may be untrusted.
+    if (event.libroPreview) return;
     // Let the Files editor receive its Vim scroll keys before global tool shortcuts.
     if (event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey &&
         ['d', 'u'].includes(event.key.toLowerCase()) &&
@@ -1835,6 +1838,7 @@
   window.addEventListener('keydown', event => {
     if (!event.ctrlKey || event.metaKey || event.altKey || event.shiftKey ||
         (event.code !== 'Backquote' && event.key !== '`')) return;
+    if (event.libroPreview) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     if (!event.repeat) bottom();

@@ -196,5 +196,11 @@
     window.libroWorkspace?.task(el.dataset.agentPrompts, false);
   }
 
-  window.libroPrompts = {set, setTask, open, mount};
+  // A removed panel drops its lists, so a long session does not keep every closed agent's prompts.
+  function forget(appID) {
+    lists.delete(appID);
+    tasks.delete(appID);
+  }
+
+  window.libroPrompts = {set, setTask, open, mount, forget};
 })();
