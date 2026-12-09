@@ -93,11 +93,13 @@ func TestListensOnLoopbackOnly(t *testing.T) {
 func TestRejectsNonLoopbackHost(t *testing.T) {
 	handler := loopbackHostOnly(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	for host, ok := range map[string]bool{
-		"localhost:8100":    true,
-		"127.0.0.1:8100":    true,
-		"[::1]:8100":        true,
-		"evil.example:8100": false,
-		"192.168.1.5:8100":  false,
+		"localhost:8100":              true,
+		"127.0.0.1:8100":              true,
+		"[::1]:8100":                  true,
+		"c-1234.localhost:8100":       true,
+		"localhost.evil.example:8100": false,
+		"evil.example:8100":           false,
+		"192.168.1.5:8100":            false,
 	} {
 		req := httptest.NewRequest("GET", "/", nil)
 		req.Host = host

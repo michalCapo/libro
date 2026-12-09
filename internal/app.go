@@ -712,7 +712,8 @@ func listenAddress() string {
 
 // loopbackHostOnly rejects requests addressed to another host name. A web
 // page that rebinds its own domain to 127.0.0.1 still sends that domain as
-// Host, so it cannot reach the workspace.
+// Host, so it cannot reach the workspace. Names under localhost always mean
+// this device (RFC 6761); the Vemari phone app opens each connection under one.
 func loopbackHostOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		host := req.Host
@@ -720,7 +721,7 @@ func loopbackHostOnly(next http.Handler) http.Handler {
 			host = h
 		}
 		host = strings.ToLower(strings.Trim(host, "[]"))
-		if ip := net.ParseIP(host); host != "localhost" && (ip == nil || !ip.IsLoopback()) {
+		if ip := net.ParseIP(host); host != "localhost" && !strings.HasSuffix(host, ".localhost") && (ip == nil || !ip.IsLoopback()) {
 			http.Error(w, "host not allowed", http.StatusForbidden)
 			return
 		}
