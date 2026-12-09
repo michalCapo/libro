@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -20,12 +21,14 @@ import (
 // frontAuth guards Libro's port. Every local process and every web page can
 // reach 127.0.0.1, so pages, assets and terminal sockets need the secret of
 // this Libro run. The desktop window gets it from its environment; a browser
-// or a phone signs in once with a one-time link and keeps it as a cookie.
+// or a phone signs in once with a one-time link, or types its code where it
+// cannot edit an address, and keeps the secret as a cookie.
 type frontAuth struct {
 	secret string
 
-	mu    sync.Mutex
-	codes map[string]time.Time // one-time sign-in codes -> expiry
+	mu       sync.Mutex
+	codes    map[string]time.Time // one-time sign-in codes -> expiry
+	failures int                  // wrong codes since the last sign-in
 }
 
 const (
@@ -36,6 +39,11 @@ const (
 	// authHeader carries the secret from Electron, scoped strictly to Libro's own
 	// host and port so no other localhost service receives it.
 	authHeader = "X-Libro-Auth"
+	// codeAlphabet leaves out letters and digits that read alike (0/o, 1/l/i).
+	codeAlphabet = "23456789abcdefghjkmnpqrstuvwxyz"
+	codeLength   = 8
+	// maxCodeFailures wrong codes cancel every open code, so codes cannot be guessed.
+	maxCodeFailures = 10
 )
 
 var authSecretPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -75,9 +83,36 @@ func (a *frontAuth) allowed(req *http.Request) bool {
 	return err == nil && subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(a.secret)) == 1
 }
 
+// newCode returns a short code a person can type on a phone.
+func newCode() (string, error) {
+	data := make([]byte, codeLength)
+	if _, err := rand.Read(data); err != nil {
+		return "", err
+	}
+	for i, b := range data {
+		// 256 is not a multiple of the alphabet size; the slight bias is harmless
+		// because wrong codes are limited.
+		data[i] = codeAlphabet[int(b)%len(codeAlphabet)]
+	}
+	return string(data), nil
+}
+
+// normalizeCode accepts a code as typed: any case, with spaces or a dash.
+func normalizeCode(code string) string {
+	return strings.NewReplacer("-", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(code)))
+}
+
+// displayCode splits a code in two halves for reading aloud or typing.
+func displayCode(code string) string {
+	if len(code) != codeLength {
+		return code
+	}
+	return code[:codeLength/2] + "-" + code[codeLength/2:]
+}
+
 // loginURL returns a one-time link that signs a browser in and opens next.
 func (a *frontAuth) loginURL(host, next string) (string, error) {
-	code, err := randomHex(16)
+	code, err := newCode()
 	if err != nil {
 		return "", err
 	}
@@ -97,18 +132,52 @@ func (a *frontAuth) loginURL(host, next string) (string, error) {
 	return "http://" + host + ":" + Port() + authPath + "?" + query.Encode(), nil
 }
 
-// login exchanges a one-time code for the cookie and opens the page.
-func (a *frontAuth) login(w http.ResponseWriter, req *http.Request) {
-	if req.Method != http.MethodGet {
-		http.Error(w, "This sign-in link is used or expired. Run `libro url` for a new one.", http.StatusForbidden)
-		return
-	}
-	code := req.URL.Query().Get("code")
+// useCode consumes a one-time code. Too many wrong codes cancel all of them.
+func (a *frontAuth) useCode(code string) bool {
+	code = normalizeCode(code)
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	expiry, ok := a.codes[code]
 	delete(a.codes, code)
-	a.mu.Unlock()
 	if !ok || time.Now().After(expiry) {
+		if a.failures++; a.failures >= maxCodeFailures {
+			clear(a.codes)
+			a.failures = 0
+		}
+		return false
+	}
+	a.failures = 0
+	return true
+}
+
+// login exchanges a one-time code, from a link (GET) or the sign-in form
+// (POST from Libro's own page), for the cookie and opens the page.
+func (a *frontAuth) login(w http.ResponseWriter, req *http.Request) {
+	// Another site's requests neither use nor cancel codes: a typed or pasted
+	// link comes with "none", the sign-in form with "same-origin".
+	if site := req.Header.Get("Sec-Fetch-Site"); site != "" && site != "none" && site != "same-origin" {
+		http.Error(w, "Open the sign-in link directly, not from another page.", http.StatusForbidden)
+		return
+	}
+	var code string
+	switch req.Method {
+	case http.MethodGet:
+		code = req.URL.Query().Get("code")
+	case http.MethodPost:
+		if origin := req.Header.Get("Origin"); origin != "" {
+			if u, err := url.Parse(origin); err != nil || !strings.EqualFold(u.Host, req.Host) {
+				http.Error(w, "Sign in from Libro's own page.", http.StatusForbidden)
+				return
+			}
+		}
+		req.Body = http.MaxBytesReader(w, req.Body, 1<<10)
+		code = req.PostFormValue("code")
+	}
+	if code == "" || !a.useCode(code) {
+		if req.Method == http.MethodPost {
+			signInPage(w, http.StatusForbidden, "This code is wrong, used or expired. Run libro url on the computer for a new one.")
+			return
+		}
 		http.Error(w, "This sign-in link is used or expired. Run `libro url` for a new one.", http.StatusForbidden)
 		return
 	}
@@ -137,6 +206,10 @@ func (a *frontAuth) guard(next http.Handler) http.Handler {
 			return
 		}
 		if !a.allowed(req) {
+			if req.Method == http.MethodGet && strings.Contains(req.Header.Get("Accept"), "text/html") {
+				signInPage(w, http.StatusUnauthorized, "")
+				return
+			}
 			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "Sign in first: open Libro from its window, or run `libro url` and open the link it prints.", http.StatusUnauthorized)
 			return
@@ -146,8 +219,38 @@ func (a *frontAuth) guard(next http.Handler) http.Handler {
 	})
 }
 
-const urlHelp = `Print a one-time link that signs a browser or a phone in to the running Libro.
-The link works once, within 10 minutes; the browser stays signed in until Libro restarts.
+// signInPage asks for a code where the address cannot be changed, such as
+// the Vemari phone app, and stays on the address the page was opened at.
+func signInPage(w http.ResponseWriter, status int, problem string) {
+	if problem != "" {
+		problem = `<p class="problem">` + html.EscapeString(problem) + `</p>`
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in to Libro</title>
+<style>
+body{font:16px system-ui,sans-serif;margin:0;padding:2rem 1.25rem;background:#111;color:#eee}
+main{max-width:22rem;margin:auto}h1{font-size:1.4rem}p{color:#bbb;line-height:1.45}
+input,button{box-sizing:border-box;width:100%;font:inherit;padding:.75rem;border-radius:.5rem;border:1px solid #444}
+input{background:#1c1c1c;color:#eee;font-size:1.3rem;letter-spacing:.15em;text-align:center;margin:.5rem 0 1rem}
+button{background:#eee;color:#111;border:0;font-weight:600}.problem{color:#f88}code{color:#eee}
+</style></head><body><main>
+<h1>Sign in to Libro</h1>
+<p>Run <code>libro url</code> on the computer and enter the code it prints. The code works once, within 10 minutes.</p>
+`+problem+`<form method="post" action="`+authPath+`">
+<input name="code" autocomplete="one-time-code" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="abcd-efgh" required autofocus>
+<button type="submit">Sign in</button>
+</form></main></body></html>
+`)
+}
+
+const urlHelp = `Print a one-time link and its code that sign a browser or a phone in to the running Libro.
+Open the link, or enter the code on Libro's sign-in page where the address cannot be changed.
+They work once, within 10 minutes; the browser stays signed in until Libro restarts.
 CLI: libro url.
 `
 
@@ -166,6 +269,10 @@ func RunURLCLI(args []string, out io.Writer) error {
 	}
 	if err = json.Unmarshal(raw, &reply); err != nil || reply.URL == "" {
 		return errors.New("this Libro cannot sign in browsers; restart it (libro restart)")
+	}
+	if link, err := url.Parse(reply.URL); err == nil && link.Query().Get("code") != "" {
+		_, err = fmt.Fprintf(out, "%s\nCode: %s\n", reply.URL, displayCode(link.Query().Get("code")))
+		return err
 	}
 	_, err = fmt.Fprintln(out, reply.URL)
 	return err

@@ -123,7 +123,11 @@ func TestReloadKeepsTerminalsRunning(t *testing.T) {
 		if err := RunURLCLI(nil, &out); err != nil {
 			t.Fatal(err)
 		}
-		link, err := url.Parse(strings.TrimSpace(out.String()))
+		first, code, _ := strings.Cut(strings.TrimSpace(out.String()), "\n")
+		link, err := url.Parse(first)
+		if err == nil && code != "Code: "+displayCode(link.Query().Get("code")) {
+			t.Fatalf("libro url printed %q, want the link and its code", out.String())
+		}
 		if err != nil || link.Path != authPath {
 			t.Fatalf("sign-in link %q: %v", out.String(), err)
 		}

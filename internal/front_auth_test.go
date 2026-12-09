@@ -3,6 +3,8 @@ package libro
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -92,5 +94,72 @@ func TestSignInStaysOnLibro(t *testing.T) {
 		if got := localNext(next); got != want {
 			t.Errorf("localNext(%q) = %q, want %q", next, got, want)
 		}
+	}
+}
+
+func TestSignInWithTypedCode(t *testing.T) {
+	auth, err := newFrontAuth()
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := auth.guard(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	post := func(code, origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, authPath, strings.NewReader(url.Values{"code": {code}}.Encode()))
+		req.Host = "c-1234.localhost:41000"
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	newLink := func() string {
+		link, err := auth.loginURL("127.0.0.1", "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		u, _ := url.Parse(link)
+		return u.Query().Get("code")
+	}
+
+	page := httptest.NewRequest(http.MethodGet, "/", nil)
+	page.Header.Set("Accept", "text/html")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, page)
+	if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "<form") {
+		t.Fatalf("signed-out page: status %d, no sign-in form", rec.Code)
+	}
+
+	code := newLink()
+	if rec := post(code, "http://evil.example"); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site code: status %d, want 403", rec.Code)
+	}
+	if rec := post(strings.ToUpper(displayCode(code)), "http://c-1234.localhost:41000"); rec.Code != http.StatusSeeOther || len(rec.Result().Cookies()) != 1 {
+		t.Fatalf("typed code: status %d, cookies %d", rec.Code, len(rec.Result().Cookies()))
+	}
+	if rec := post(code, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("used code: status %d, want 403", rec.Code)
+	}
+
+	code = newLink()
+	for range maxCodeFailures {
+		req := httptest.NewRequest(http.MethodGet, authPath+"?code=wrongcod", nil)
+		req.Header.Set("Sec-Fetch-Site", "cross-site")
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+	if rec := post(code, "null"); rec.Code != http.StatusForbidden {
+		t.Fatalf("code from an opaque origin: status %d, want 403", rec.Code)
+	}
+	if rec := post(code, ""); rec.Code != http.StatusSeeOther {
+		t.Fatalf("code after another site's guesses: status %d, want 303", rec.Code)
+	}
+
+	code = newLink()
+	for range maxCodeFailures {
+		post("wrongcod", "")
+	}
+	if rec := post(code, ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("code after too many wrong ones: status %d, want 403", rec.Code)
 	}
 }
