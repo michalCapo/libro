@@ -61,6 +61,7 @@ type agentActivity struct {
 	env             []string
 	codexHome       string // CODEX_HOME seen by the launched agent
 	codexSession    string // session ID shown in Codex's title
+	agyStarted      bool   // Antigravity reported a state after its startup sign-in
 	osc             []byte
 	escape, inOSC   bool
 }
@@ -81,7 +82,7 @@ func prepareAgentActivity(command string) (string, *agentActivity, error) {
 		parts[2] = launch[2]
 		kind = "claude"
 	}
-	if kind != "codex" && kind != "claude" && kind != "pi" && kind != "opencode" {
+	if kind != "codex" && kind != "claude" && kind != "pi" && kind != "opencode" && kind != "agy" {
 		return command, nil, nil
 	}
 	executable, err := os.Executable()
@@ -263,6 +264,17 @@ export default async function () {
 		config["plugin"] = append(plugins, "file://"+filepath.Join(dir, filename))
 		encoded, _ := json.Marshal(config)
 		a.env = []string{"OPENCODE_CONFIG_CONTENT=" + string(encoded)}
+	case "agy":
+		// Antigravity reports its state over OSC 7501 only after a terminal answers
+		// its check. Its title command receives status JSON with the session ID; only
+		// the ID is kept, not the account details. The empty output leaves the window
+		// title blank. Settings passed here are never saved.
+		a.env = []string{"AGY_CLI_OSC7501=on", "AGY_CLI_OSC7501_MESSAGES=brief"}
+		data, _ := json.Marshal(map[string]any{"title": map[string]any{
+			"type": "command", "command": `id=$(grep -o '"session_id"[[:space:]]*:[[:space:]]*"[^"]*"'); printf '{%s}' "$id" > ` + shellQuote(filepath.Join(dir, "session")),
+		}})
+		filename, content = "agy.json", string(data)
+		args = " --settings " + shellQuote(filepath.Join(dir, filename))
 	}
 	if err == nil {
 		err = os.WriteFile(filepath.Join(dir, filename), []byte(content), 0600)
@@ -303,6 +315,10 @@ func (s *TerminalSession) watchAgentActivity() {
 		if s.activity.kind == "codex" && !now.Before(nextTitleRead) {
 			s.readCodexTitle()
 			s.findCodexRollout()
+			nextTitleRead = now.Add(time.Second)
+		}
+		if s.activity.kind == "agy" && !now.Before(nextTitleRead) {
+			s.readAgyTitle()
 			nextTitleRead = now.Add(time.Second)
 		}
 		s.readAgentPrompts()
@@ -622,6 +638,20 @@ func (a *agentActivity) output(data []byte, report func(string)) {
 						report("idle")
 					}
 				}
+				if state, ok := strings.CutPrefix(title, "7501;"); ok && a.kind == "agy" {
+					status := agyStatus(state)
+					// The saved account loads at startup behind a brief sign-in report.
+					if status == "auth" && !a.agyStarted {
+						status = ""
+					} else if status == "auth" {
+						status = "input"
+					} else if status != "" {
+						a.agyStarted = true
+					}
+					if status != "" {
+						report(status)
+					}
+				}
 				if strings.HasPrefix(title, "0;") || strings.HasPrefix(title, "2;") {
 					if name := agentWindowTitle(a.kind, title[2:]); name != "" {
 						report("title:" + name)
@@ -640,6 +670,28 @@ func (a *agentActivity) output(data []byte, report func(string)) {
 		}
 		a.escape = b == 27
 	}
+}
+
+// agyStatus maps an OSC 7501 report such as "state=blocked:kind=permission:app=antigravity".
+// A sign-in request is reported as "auth".
+func agyStatus(report string) string {
+	fields := map[string]string{}
+	for field := range strings.SplitSeq(report, ":") {
+		key, value, _ := strings.Cut(field, "=")
+		fields[key] = value
+	}
+	switch fields["state"] {
+	case "idle", "working", "done":
+		return fields["state"]
+	case "blocked":
+		if fields["kind"] == "auth" {
+			return "auth"
+		}
+		return "input"
+	case "failed", "error":
+		return "error"
+	}
+	return ""
 }
 
 // sameCodexSession compares IDs that Codex may abbreviate with "...".
@@ -688,6 +740,8 @@ func ResumeAgentCommand(command, sessionID, model, effort string) string {
 		return command + " --resume " + shellQuote(sessionID)
 	case "pi", "opencode":
 		return command + " --session " + shellQuote(sessionID)
+	case "agy":
+		return command + " --conversation " + shellQuote(sessionID)
 	default:
 		return command
 	}

@@ -2,8 +2,10 @@ package components
 
 import (
 	"bufio"
+	"database/sql"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -165,6 +167,28 @@ func codexThreadTitle(home, hint string) (string, string, int) {
 		return id, title, 1
 	}
 	return id, CleanAgentTitle(prompt), 1
+}
+
+// readAgyTitle reads the name Antigravity generates or the user sets with /rename.
+func (s *TerminalSession) readAgyTitle() {
+	s.agentMu.Lock()
+	defer s.agentMu.Unlock()
+	if s.agentSessionID == "" {
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db")+"?mode=ro&_pragma=busy_timeout(1000)")
+	if err != nil {
+		return
+	}
+	defer func() { _ = db.Close() }()
+	var title string
+	if db.QueryRow(`SELECT title FROM conversation_summaries WHERE conversation_id = ?`, s.agentSessionID).Scan(&title) == nil {
+		s.setAgentTitle(title, 2)
+	}
 }
 
 // Read only the beginning of the exact transcript supplied by Claude's hook.

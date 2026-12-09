@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,44 @@ func TestCodexActivityAcrossPTYChunks(t *testing.T) {
 	}
 	if want := []string{"working", "working", "done", "working", "title:Fix sidebar", "input", "title:Fix sidebar", "done", "title:Fix sidebar", "exited"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("statuses = %v, want %v", got, want)
+	}
+}
+
+func TestAgyActivity(t *testing.T) {
+	command, a, err := prepareAgentActivity("agy --model example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.cleanup()
+	if !strings.HasPrefix(command, "agy --settings ") || !strings.Contains(command, " --model example") || !slices.Contains(a.env, "AGY_CLI_OSC7501=on") {
+		t.Fatalf("launch = %s, env = %v", command, a.env)
+	}
+	var got []string
+	for _, chunk := range []string{"\x1b]7501;state=blocked:kind=auth:app=antigravity:msg=U2lnbg==\x07", "\x1b]7501;state=idle:app=antigravity\x07", "\x1b]7501;state=work", "ing:app=antigravity\x1b\\", "\x1b]7501;state=blocked:kind=permission:app=antigravity\x07", "\x1b]7501;state=done:app=antigravity:msg=aGVsbG8=\x07", "\x1b]7501;state=failed:app=antigravity\x07", "\x1b]7501;state=blocked:kind=auth:app=antigravity\x07", "\x1b]2;\x07"} {
+		a.output([]byte(chunk), func(status string) { got = append(got, status) })
+	}
+	if want := []string{"idle", "working", "input", "done", "error", "input"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("statuses = %v, want %v", got, want)
+	}
+	// Antigravity runs the title command with its status JSON on stdin.
+	var settings struct{ Title struct{ Command string } }
+	data, err := os.ReadFile(filepath.Join(a.dir, "agy.json"))
+	if err != nil || json.Unmarshal(data, &settings) != nil {
+		t.Fatalf("settings: %v %s", err, data)
+	}
+	cmd := exec.Command("sh", "-c", settings.Title.Command)
+	cmd.Stdin = strings.NewReader(`{"cwd":"/tmp","session_id":"d12fb81e-1022-4def-b8d4-a9186b923e08","email":"user@example.com"}`)
+	if output, err := cmd.CombinedOutput(); err != nil || len(output) != 0 {
+		t.Fatalf("title command: %v: %q", err, output)
+	}
+	if saved, _ := os.ReadFile(filepath.Join(a.dir, "session")); strings.Contains(string(saved), "email") {
+		t.Fatalf("account details saved: %s", saved)
+	}
+	var sessions []string
+	s := &TerminalSession{activity: a, reportSession: func(id string) { sessions = append(sessions, id) }}
+	s.readAgentSession()
+	if !reflect.DeepEqual(sessions, []string{"d12fb81e-1022-4def-b8d4-a9186b923e08"}) {
+		t.Fatalf("sessions = %v", sessions)
 	}
 }
 
@@ -380,6 +419,7 @@ func TestResumeAgentCommand(t *testing.T) {
 		{"/usr/bin/claude --model example", "/usr/bin/claude --model example --resume 'session-123'"},
 		{"pi --model example", "pi --model example --session 'session-123'"},
 		{"opencode", "opencode --session 'session-123'"},
+		{"agy --model example", "agy --model example --conversation 'session-123'"},
 		{"ollama launch claude --model 'some model' --yes", "ollama launch claude --model 'some model' --yes -- --resume 'session-123'"},
 		{"ollama launch claude -- --verbose", "ollama launch claude -- --verbose --resume 'session-123'"},
 	} {
