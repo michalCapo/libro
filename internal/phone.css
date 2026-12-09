@@ -1,6 +1,6 @@
 /* Phone page: one column on the whole screen, with the desktop app's surface and status colors. */
-:root{--ph-bg:#fff;--ph-chrome:#f0f0f3;--ph-raised:#fff;--ph-field:#ececf1;--ph-line:#e6e6eb;--ph-fg:#1b1b20;--ph-muted:#676773;--ph-accent:#2452df;--ph-done:#15803d;--ph-base:#b45309;--ph-worktree:#7c3aed;--ph-terminal:#fff}
-html.dark{--ph-bg:#1b1b1f;--ph-chrome:#121214;--ph-raised:#27272d;--ph-field:#27272e;--ph-line:#2a2a30;--ph-fg:#ececf1;--ph-muted:#9a9aa6;--ph-accent:#8aa7ff;--ph-done:#4ade80;--ph-base:#fbbf24;--ph-worktree:#c4b5fd;--ph-terminal:#000}
+:root{--ph-bg:#fff;--ph-chrome:#f0f0f3;--ph-raised:#fff;--ph-field:#ececf1;--ph-line:#e6e6eb;--ph-fg:#1b1b20;--ph-muted:#676773;--ph-accent:#2452df;--ph-done:#15803d;--ph-base:#b45309;--ph-worktree:#7c3aed;--ph-danger:#dc2626;--ph-terminal:#fff}
+html.dark{--ph-bg:#1b1b1f;--ph-chrome:#121214;--ph-raised:#27272d;--ph-field:#27272e;--ph-line:#2a2a30;--ph-fg:#ececf1;--ph-muted:#9a9aa6;--ph-accent:#8aa7ff;--ph-done:#4ade80;--ph-base:#fbbf24;--ph-worktree:#c4b5fd;--ph-danger:#f87171;--ph-terminal:#000}
 html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;background:var(--ph-chrome)}
 .ph-root{position:fixed;inset:0 0 auto;height:100dvh;display:flex;flex-direction:column;background:var(--ph-chrome);color:var(--ph-fg);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
 .ph-root button{font:inherit;color:inherit;border:0;background:transparent;cursor:pointer;touch-action:manipulation}
@@ -44,7 +44,7 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-empty h2{margin:0 0 6px;font-size:17px;font-weight:600;color:var(--ph-fg)}
 .ph-empty p{margin:0;font-size:14px}
 
-/* The menu beside the title: the thread's panels, when it has more than one, and the text size. */
+/* The menu beside the title: the thread's panels, when it has more than one, the text size and the thread's actions. */
 .ph-menu-layer{position:absolute;inset:0;z-index:15}
 .ph-menu{position:absolute;top:calc(max(4px,env(safe-area-inset-top)) + 50px);right:max(8px,env(safe-area-inset-right));width:min(280px,calc(100% - 16px));max-height:70%;overflow:auto;padding:6px;border-radius:14px;background:var(--ph-raised);box-shadow:0 8px 28px rgb(0 0 0 / 28%),0 0 0 1px var(--ph-line)}
 .ph-menu-panels{display:flex;flex-direction:column;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid var(--ph-line)}
@@ -59,6 +59,26 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-menu-size{display:flex;align-items:center;gap:2px;padding-left:10px}
 .ph-menu-size>span:first-child{flex:1;color:var(--ph-muted);font-size:14px}
 .ph-menu-size-value{min-width:24px;text-align:center;font-variant-numeric:tabular-nums}
+.ph-menu-actions{display:flex;flex-direction:column;padding-top:6px;margin-top:6px;border-top:1px solid var(--ph-line)}
+.ph-tab.ph-danger,.ph-tab.ph-danger>.material-icons-round:first-child{color:var(--ph-danger)!important}
+
+/* Merge and discard: a sheet from the bottom with the changes, what the action does, and the action. */
+.ph-sheet{box-sizing:border-box;width:100%;max-width:none;max-height:85%;margin:auto 0 0;border:0;color:var(--ph-fg);overflow:auto;flex-direction:column;gap:10px;padding:18px max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));border-radius:16px 16px 0 0;background:var(--ph-raised);box-shadow:0 -8px 28px rgb(0 0 0 / 24%)}
+.ph-sheet[open]{display:flex}
+.ph-sheet::backdrop{background:rgb(0 0 0 / 40%)}
+.ph-sheet h2{margin:0;font-size:17px;font-weight:600}
+.ph-sheet p{margin:0;font-size:14px}
+.ph-sheet .ph-sheet-source{color:var(--ph-muted);font:13px/18px ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.ph-sheet label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--ph-muted)}
+.ph-sheet select{height:44px;padding:0 10px;border:0;border-radius:10px;background:var(--ph-field);color:var(--ph-fg);font:inherit;font-size:16px}
+.ph-sheet-summary{margin:0;max-height:30vh;overflow:auto;padding:10px;border-radius:10px;background:var(--ph-field);font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.ph-sheet-summary:empty,.ph-sheet-status:empty{display:none}
+.ph-sheet-note{color:var(--ph-muted)}
+.ph-sheet-actions{display:flex;gap:8px;margin-top:4px}
+.ph-sheet-actions button{flex:1;min-height:46px;padding:0 10px;border-radius:12px;background:var(--ph-field)!important;font-weight:500!important}
+.ph-sheet-actions .ph-sheet-confirm{flex:2;background:var(--ph-accent)!important;color:var(--ph-raised)!important}
+.ph-sheet-actions .ph-sheet-confirm.ph-danger{background:var(--ph-danger)!important}
+.ph-sheet-actions button:disabled{opacity:.5}
 
 .ph-screen{flex:1;min-height:0;position:relative;background:var(--ph-terminal)}
 .ph-terminal{position:absolute;inset:0;overflow:hidden}
@@ -80,7 +100,7 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-root[data-short=true] .ph-keys{display:flex;overflow-x:auto;scrollbar-width:none}
 .ph-root[data-short=true] .ph-key{flex-shrink:0;min-width:44px;padding:0 10px}
 .ph-toast{position:absolute;left:max(12px,env(safe-area-inset-left));right:max(12px,env(safe-area-inset-right));padding:8px 12px;border-radius:10px;background:var(--ph-raised);color:var(--ph-fg);font-size:13px;box-shadow:0 2px 8px rgb(16 16 24 / 18%);pointer-events:none}
-.ph-toast:empty,.ph-root[data-view=list] .ph-toast{display:none}
+.ph-toast:empty{display:none}
 
 /* New thread: a dashed card below the threads, then the desktop's project picker on the whole screen. */
 .ph-new{display:flex;align-items:center;justify-content:center;gap:8px;flex-shrink:0;min-height:52px;border:1.5px dashed var(--ph-line)!important;border-radius:12px;color:var(--ph-muted)!important;font-weight:500!important}

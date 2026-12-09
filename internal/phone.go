@@ -3,6 +3,7 @@ package libro
 import (
 	"cmp"
 	"embed"
+	"errors"
 	"log"
 	"net/http"
 	"os/exec"
@@ -29,11 +30,13 @@ type phonePanel struct {
 }
 
 type phoneThread struct {
-	ID      string       `json:"id"`
-	Title   string       `json:"title"`
-	Project string       `json:"project,omitempty"`
-	Branch  string       `json:"branch,omitempty"`
-	Kind    string       `json:"kind,omitempty"` // base, worktree or thread, as the desktop's cards
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Project string `json:"project,omitempty"`
+	Branch  string `json:"branch,omitempty"`
+	Kind    string `json:"kind,omitempty"` // base, worktree or thread, as the desktop's cards
+	// Actions are what the desktop's thread menu offers for it: close, merge and discard.
+	Actions []string     `json:"actions,omitempty"`
 	Panels  []phonePanel `json:"panels"`
 }
 
@@ -84,6 +87,67 @@ func registerPhone(app *r.App) {
 		}
 		return clientScript("if(window.libroPhone)libroPhone.created(props[0],props[1],props[2]);", phoneThreads(state), phoneProjects(state), workspace), nil
 	})
+	// Close, discard and merge do what the desktop's thread menu does; the desktop stays on its workspace.
+	registerWorkspaceAction(app, "phone.thread.close", func(_ *r.Context, in actionProjectCloseInput) (r.Result, error) {
+		if in.Name == "" {
+			return phoneFinished(app, r.Result{}, errors.New("this thread cannot be closed"), "", "", nil), nil
+		}
+		desktop, err := closeWorkspace(backendSessionID(), in.Name)
+		return phoneFinished(app, desktop, err, "", "Thread closed", nil), nil
+	})
+	registerWorkspaceAction(app, "phone.thread.discard", func(_ *r.Context, in actionThreadDiscardInput) (r.Result, error) {
+		desktop, err := discardAgentThread(backendSessionID(), in.ID)
+		return phoneFinished(app, desktop, err, "", "Thread discarded", nil), nil
+	})
+	registerWorkspaceAction(app, "phone.thread.finish.preview", func(_ *r.Context, in actionThreadFinishPreviewInput) (r.Result, error) {
+		return clientScript("if(window.libroPhone)libroPhone.preview(props[0],props[1]);", in.Request, finishPreviewReply(backendSessionID(), in.Name, in.Base)), nil
+	})
+	registerWorkspaceAction(app, "phone.thread.finish", func(_ *r.Context, in actionThreadFinishInput) (r.Result, error) {
+		worktreeFinishMu.Lock()
+		defer worktreeFinishMu.Unlock()
+		sid := backendSessionID()
+		if !slices.Contains([]string{"merge", "discard", "cleanup"}, in.Method) {
+			return phoneFinished(app, r.Result{}, errors.New("unknown action"), "", "", nil), nil
+		}
+		viewing := sm.Get(sid).ActiveProject
+		info, err := inspectFinishThread(sm.Get(sid), in.Name, in.Base)
+		var desktop r.Result
+		var agentMerge map[string]string
+		warning, conflict := "", false
+		if err == nil {
+			desktop, warning, _, conflict, err = finishThread(sid, info, in.Method, in.SourceHead, in.TargetHead, "", "", false)
+		}
+		// A failed merge is offered to the thread's agent, as on the desktop.
+		if conflict {
+			agentMerge = mergeAgentRequest(sid, info, in.Method)
+		}
+		switch state := sm.Get(sid); {
+		case viewing != in.Name && state.ActiveProject != viewing:
+			// Removing a thread opens its project on the desktop; one that showed another workspace returns to it.
+			desktop = r.Merge(desktop, switchToProjectName(sid, viewing))
+		case viewing == in.Name && err == nil:
+			desktop = desktop.Add(trustedResponse("if(window.libroWorkspace)libroWorkspace.threadRemoved();"))
+		}
+		done := "Thread removed"
+		if info.Checkout {
+			done = "Changes discarded and thread closed"
+		}
+		return phoneFinished(app, desktop, err, warning, done, agentMerge), nil
+	})
+}
+
+// phoneFinished sends the desktop its changes and gives the phone the thread
+// lists and the outcome: an error, with the agent's fix for a failed merge, a warning or what was done.
+func phoneFinished(app *r.App, desktop r.Result, err error, warning, done string, agentMerge map[string]string) r.Result {
+	if err := app.Broadcast(desktop); err != nil {
+		log.Printf("libro: phone thread update: %v", err)
+	}
+	reply := map[string]any{"message": cmp.Or(warning, done)}
+	if err != nil {
+		reply = map[string]any{"error": err.Error(), "agentMerge": agentMerge}
+	}
+	state := sm.Get(backendSessionID())
+	return clientScript("if(window.libroPhone)libroPhone.finished(props[0],props[1],props[2]);", phoneThreads(state), phoneProjects(state), reply)
 }
 
 // phoneNewThread makes a thread as the desktop's new thread picker does, an own
@@ -304,8 +368,13 @@ func phoneThreadLabel(state *AppState, item *phoneThread, apps []Application) {
 		item.Title = "General"
 		return
 	}
+	item.Actions = []string{"close"}
 	if thread := state.thread(item.ID); thread != nil {
 		item.Title, item.Project, item.Kind = thread.Name, cmp.Or(thread.Project, "general"), "thread"
+		// Child threads belong to a project and leave with it.
+		if thread.Project == "" {
+			item.Actions = append(item.Actions, "discard")
+		}
 		for _, project := range state.Projects {
 			if project.Name == thread.Project && !project.Virtual {
 				item.Project = project.displayName()
@@ -325,6 +394,7 @@ func phoneThreadLabel(state *AppState, item *phoneThread, apps []Application) {
 		switch {
 		case project.Virtual:
 			item.Kind = "worktree"
+			item.Actions = append(item.Actions, "merge", "discard")
 			item.Branch = strings.TrimPrefix(project.Name, project.ParentProject+"/")
 			for _, parent := range state.Projects {
 				if parent.Name == project.ParentProject {
@@ -334,6 +404,10 @@ func phoneThreadLabel(state *AppState, item *phoneThread, apps []Application) {
 		case project.IsGitRepo && GitAvailable():
 			item.Kind = "base"
 			item.Branch = cachedProjectGitInfo(project.Path).Current
+			// A checkout on a branch can drop its uncommitted changes; the branch stays.
+			if item.Branch != "" {
+				item.Actions = append(item.Actions, "discard")
+			}
 		}
 		return
 	}

@@ -1417,31 +1417,10 @@ func RunServer(assets embed.FS, args []string) error {
 		return response, nil
 	})
 
-	// Discarding a thread without a project removes it from the list for good.
 	registerWorkspaceAction(app, "thread.discard", func(_ *r.Context, in actionThreadDiscardInput) (r.Result, error) {
-		sid := inputSID(in.SID)
-		if thread := sm.Get(sid).thread(in.ID); thread == nil || thread.Project != "" {
-			return r.Result{}.Run(r.Notify("error", "Thread not found")), nil
-		}
-		js, err := closeWorkspace(sid, in.ID)
+		js, err := discardAgentThread(inputSID(in.SID), in.ID)
 		if err != nil {
 			return r.Merge(js, r.Result{}.Run(r.Notify("error", "Could not discard thread: "+err.Error()))), nil //nolint:nilerr // the error is shown to the user
-		}
-		// With no other open thread to land on, the first project takes over.
-		active := sm.Get(sid).ActiveProject == in.ID
-		if projects := sm.Get(sid).Projects; active && len(projects) > 0 {
-			js = r.Merge(js, switchToProjectName(sid, projects[0].Name))
-		}
-		if err := sm.DiscardThread(sid, in.ID); err != nil {
-			return r.Merge(js, r.Result{}.Run(r.Notify("error", "Could not discard thread: "+err.Error()))), nil //nolint:nilerr // the error is shown to the user
-		}
-		js = r.Merge(js, r.Result{}.Run(r.Remove(projectMainID(in.ID))), projectsJS(sm.Get(sid)))
-		// Without any project left, the empty workspace takes the thread's place.
-		if state := sm.Get(sid); active && state.ActiveProject == "" {
-			js = r.Merge(js, switchProjectJS("", renderMainArea(state, sid)), r.Result{}.Morph(TopBarID, renderTopBar(state, sid)))
-		}
-		if active {
-			js = r.Merge(js, trustedResponse("if(window.libroWorkspace)libroWorkspace.threadRemoved();"))
 		}
 		return js, nil
 	})
@@ -1802,6 +1781,35 @@ func restoreWorktreeProject(manager *StateManager, sid, name string) {
 			}
 		}
 	}
+}
+
+// discardAgentThread removes a thread without a project from the list for good
+// and returns what the desktop shows instead.
+func discardAgentThread(sid, id string) (r.Result, error) {
+	if thread := sm.Get(sid).thread(id); thread == nil || thread.Project != "" {
+		return r.Result{}, errors.New("thread not found")
+	}
+	js, err := closeWorkspace(sid, id)
+	if err != nil {
+		return js, err
+	}
+	// With no other open thread to land on, the first project takes over.
+	active := sm.Get(sid).ActiveProject == id
+	if projects := sm.Get(sid).Projects; active && len(projects) > 0 {
+		js = r.Merge(js, switchToProjectName(sid, projects[0].Name))
+	}
+	if err := sm.DiscardThread(sid, id); err != nil {
+		return js, err
+	}
+	js = r.Merge(js, r.Result{}.Run(r.Remove(projectMainID(id))), projectsJS(sm.Get(sid)))
+	// Without any project left, the empty workspace takes the thread's place.
+	if state := sm.Get(sid); active && state.ActiveProject == "" {
+		js = r.Merge(js, switchProjectJS("", renderMainArea(state, sid)), r.Result{}.Morph(TopBarID, renderTopBar(state, sid)))
+	}
+	if active {
+		js = r.Merge(js, trustedResponse("if(window.libroWorkspace)libroWorkspace.threadRemoved();"))
+	}
+	return js, nil
 }
 
 // closeWorkspace closes every panel and terminal in the named workspace (active by default).

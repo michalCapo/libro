@@ -2,6 +2,7 @@ package libro
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -14,16 +15,19 @@ func TestPhoneThreadLabel(t *testing.T) {
 		},
 		Threads: []Thread{{ID: "thread:1", Name: "Fix login", Project: "app"}, {ID: "thread:2", Name: "Notes"}},
 	}
-	for _, tc := range []struct{ id, title, project, branch, kind string }{
-		{"", "General", "", "", ""},
-		{"app/feature", "", "My app", "feature", "worktree"},
-		{"thread:1", "Fix login", "My app", "", "thread"},
-		{"thread:2", "Notes", "general", "", "thread"},
+	// The menu offers what the desktop's thread menu does: General has no actions, and a child thread leaves with its project.
+	for _, tc := range []struct{ id, title, project, branch, kind, actions string }{
+		{"", "General", "", "", "", ""},
+		{"app", "", "My app", "", "", "close"},
+		{"app/feature", "", "My app", "feature", "worktree", "close merge discard"},
+		{"thread:1", "Fix login", "My app", "", "thread", "close"},
+		{"thread:2", "Notes", "general", "", "thread", "close discard"},
 	} {
 		item := phoneThread{ID: tc.id}
 		phoneThreadLabel(state, &item, nil)
-		if item.Title != tc.title || item.Project != tc.project || item.Branch != tc.branch || item.Kind != tc.kind {
-			t.Errorf("%q: got %q %q %q %q, want %q %q %q %q", tc.id, item.Title, item.Project, item.Branch, item.Kind, tc.title, tc.project, tc.branch, tc.kind)
+		actions := strings.Join(item.Actions, " ")
+		if item.Title != tc.title || item.Project != tc.project || item.Branch != tc.branch || item.Kind != tc.kind || actions != tc.actions {
+			t.Errorf("%q: got %q %q %q %q %q, want %q %q %q %q %q", tc.id, item.Title, item.Project, item.Branch, item.Kind, actions, tc.title, tc.project, tc.branch, tc.kind, tc.actions)
 		}
 	}
 }

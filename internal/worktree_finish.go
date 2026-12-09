@@ -370,21 +370,22 @@ func finishPRRepository(remote string) (string, error) {
 	return parsed.Host + "/" + path, nil
 }
 
+// finishPreviewReply shows what finishing the thread would do.
+func finishPreviewReply(sid, name, base string) map[string]any {
+	info, err := inspectFinishThread(sm.Get(sid), name, base)
+	reply := map[string]any{"info": info}
+	if err != nil {
+		reply["error"] = err.Error()
+	} else if len(info.Conflicts) > 0 && info.Blocker == "" {
+		// A known conflict is offered to the thread's agent before any merge is tried.
+		reply["agentMerge"] = mergeAgentRequest(sid, info, "")
+	}
+	return reply
+}
+
 func registerFinishThreadActions(app *r.App) {
 	registerWorkspaceAction(app, "thread.finish.preview", func(_ *r.Context, in actionThreadFinishPreviewInput) (r.Result, error) {
-		name := in.Name
-		base := in.Base
-		request := in.Request
-		sid := inputSID(in.SID)
-		info, err := inspectFinishThread(sm.Get(sid), name, base)
-		reply := map[string]any{"info": info}
-		if err != nil {
-			reply["error"] = err.Error()
-		} else if len(info.Conflicts) > 0 && info.Blocker == "" {
-			// A known conflict is offered to the thread's agent before any merge is tried.
-			reply["agentMerge"] = mergeAgentRequest(sid, info, "")
-		}
-		return clientScript("libroWorkspace.finishThreadPreview(props[0],props[1]);", request, reply), nil
+		return clientScript("libroWorkspace.finishThreadPreview(props[0],props[1]);", in.Request, finishPreviewReply(inputSID(in.SID), in.Name, in.Base)), nil
 	})
 	registerWorkspaceAction(app, "thread.finish", func(_ *r.Context, in actionThreadFinishInput) (r.Result, error) {
 		worktreeFinishMu.Lock()

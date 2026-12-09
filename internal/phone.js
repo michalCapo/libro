@@ -48,23 +48,24 @@
   const title = node('h1', '', 'Libro');
   const subtitle = node('p');
   heading.append(title, subtitle);
-  const more = button('ph-icon', 'Panels and text size', icon('more_vert'));
+  const more = button('ph-icon', 'Thread menu', icon('more_vert'));
   more.setAttribute('aria-haspopup', 'true');
   more.setAttribute('aria-expanded', 'false');
   bar.append(back, heading, more);
-  // The thread's panels and the text size sit in a menu, so the terminal keeps the screen.
+  // The thread's panels, the text size and what the desktop's thread menu does sit in a menu, so the terminal keeps the screen.
   const menuLayer = node('div', 'ph-menu-layer');
   menuLayer.hidden = true;
   const menu = node('div', 'ph-menu');
   menu.setAttribute('role', 'menu');
-  menu.setAttribute('aria-label', 'Panels and text size');
+  menu.setAttribute('aria-label', 'Thread menu');
   const tabs = node('div', 'ph-menu-panels');
   const sizeRow = node('div', 'ph-menu-size');
   const smaller = button('ph-icon', 'Smaller text', icon('text_decrease'));
   const sizeValue = node('span', 'ph-menu-size-value');
   const larger = button('ph-icon', 'Larger text', icon('text_increase'));
   sizeRow.append(node('span', '', 'Text size'), smaller, sizeValue, larger);
-  menu.append(tabs, sizeRow);
+  const actions = node('div', 'ph-menu-actions');
+  menu.append(tabs, sizeRow, actions);
   menuLayer.append(menu);
   const list = node('main', 'ph-list');
   const screen = node('main', 'ph-screen');
@@ -121,6 +122,28 @@
   pickerStatus.setAttribute('role', 'status');
   picker.append(searchBar, choice, pickerStatus, options);
   root.append(picker);
+
+  // Merge and discard show what they change and ask first, in a sheet over the panel.
+  const sheet = node('dialog', 'ph-sheet');
+  sheet.setAttribute('aria-labelledby', 'ph-sheet-title');
+  const sheetTitle = node('h2');
+  sheetTitle.id = 'ph-sheet-title';
+  const sheetSource = node('p', 'ph-sheet-source');
+  const baseLabel = node('label', '', 'Destination branch');
+  const base = node('select');
+  baseLabel.append(base);
+  const summary = node('pre', 'ph-sheet-summary');
+  summary.setAttribute('aria-label', 'Changes');
+  const sheetNote = node('p', 'ph-sheet-note');
+  const sheetStatus = node('p', 'ph-sheet-status');
+  sheetStatus.setAttribute('role', 'status');
+  const sheetButtons = node('div', 'ph-sheet-actions');
+  const cancel = node('button', '', 'Cancel');
+  const confirm = node('button', 'ph-sheet-confirm');
+  cancel.type = confirm.type = 'button';
+  sheetButtons.append(cancel, confirm);
+  sheet.append(sheetTitle, sheetSource, baseLabel, summary, sheetNote, sheetStatus, sheetButtons);
+  root.append(sheet);
 
   function threadStatus(thread) {
     // As on the desktop: done only when no agent works.
@@ -258,8 +281,29 @@
     });
     tabs.hidden = open.thread.panels.length < 2;
   }
+  const actionItems = {close: ['Close thread', 'close'], merge: ['Merge thread…', 'merge'], discard: ['Discard thread…', 'delete_outline']};
+  function renderActions() {
+    actions.replaceChildren();
+    const names = open && open.thread.actions || [];
+    names.forEach(name => {
+      const [label, glyph] = actionItems[name];
+      const item = button('ph-tab', label, icon(glyph));
+      item.setAttribute('role', 'menuitem');
+      item.append(node('span', '', label));
+      if (name === 'discard') item.classList.add('ph-danger');
+      const thread = open.thread;
+      item.onclick = () => {
+        closeMenu();
+        // Close keeps everything, so it runs at once, as on the desktop.
+        if (name === 'close') { if (!send('phone.thread.close', {sid, name: thread.id})) flash('Libro is not connected. Try again in a moment.'); } else openSheet(thread, name);
+      };
+      actions.append(item);
+    });
+    actions.hidden = !names.length;
+  }
   function openMenu() {
     renderTabs();
+    renderActions();
     sizeValue.textContent = String(fontSize);
     menuLayer.hidden = false;
     more.setAttribute('aria-expanded', 'true');
@@ -312,8 +356,121 @@
     }
   }
 
+  // The thread's state on the sheet: {thread, action, info, agentMerge, request, busy, error, wasMerged}.
+  let finish = null;
+  let requests = 0;
+  const send = (name, args) => !!window.__ws && __ws.call(name, args);
+  function openSheet(thread, action) {
+    finish = {thread, action, info: null, agentMerge: null, busy: false, error: ''};
+    sheetSource.textContent = thread.branch || threadTitle(thread);
+    base.replaceChildren();
+    sheet.showModal();
+    // A thread without a project has no Git work to show.
+    if (thread.kind === 'thread') { finish.info = {}; renderSheet(); } else previewFinish('');
+  }
+  // Closing the sheet while the action runs leaves it running; its outcome then shows as a toast.
+  function closeSheet() {
+    finish = null;
+    if (sheet.open) sheet.close();
+  }
+  function previewFinish(branch) {
+    finish.info = null;
+    finish.agentMerge = null;
+    finish.request = String(++requests);
+    renderSheet();
+    if (!send('phone.thread.finish.preview', {sid, name: finish.thread.id, base: branch, request: finish.request})) {
+      finish.error = 'Libro is not connected. Try again in a moment.';
+      finish.request = '';
+      renderSheet();
+    }
+  }
+  function preview(request, reply) {
+    if (!finish || finish.request !== request || finish.busy) return;
+    if (reply.error) { finish.error = reply.error; finish.request = ''; renderSheet(); return; }
+    finish.info = reply.info;
+    finish.agentMerge = reply.agentMerge || null;
+    // A refused removal must never turn the next tap into a discard of new work.
+    if (reply.info.mergedBase) finish.wasMerged = true;
+    base.replaceChildren(node('option', '', 'Choose a destination…'));
+    base.firstChild.value = '';
+    (reply.info.branches || []).forEach(branch => { const option = node('option', '', branch); option.value = branch; base.append(option); });
+    base.value = reply.info.base;
+    renderSheet();
+  }
+  // As the desktop's finish dialog: the changes, what the action does, and why it cannot run yet.
+  function renderSheet() {
+    const {thread, action, info, busy} = finish;
+    const agent = thread.kind === 'thread', checkout = thread.kind === 'base', discard = action === 'discard';
+    // An agent merged this thread, so removing it loses no commits and is not a discard.
+    const merged = discard && !!(info && info.mergedBase);
+    const fix = !discard && !!finish.agentMerge;
+    sheetTitle.textContent = merged ? 'Remove merged thread' : discard ? 'Discard thread' : 'Merge thread';
+    baseLabel.hidden = discard;
+    summary.hidden = agent;
+    summary.textContent = !info ? (finish.request ? 'Loading changes…' : '') : merged ? 'All commits are already in ' + info.mergedBase + '.' : discard ? info.dirty || (checkout ? 'No uncommitted changes.' : 'No uncommitted changes. Committed work will not be merged.') : info.summary || 'No commits to merge.';
+    sheetNote.textContent = agent ? 'Stops its processes and removes it from the list for good. Its agent session can’t be reopened from Libro.'
+      : merged ? 'Removes this thread, its branch, and its worktree folder, including ignored files. Stops its processes. Shared applications stay running.'
+      : checkout ? 'Permanently deletes uncommitted changes and new files in this folder. Stops its processes and closes the thread. The branch, its commits and ignored files stay.'
+      : discard ? 'Permanently deletes this thread, its branch, and its worktree folder, including uncommitted and ignored files. Stops its processes. Shared applications stay running.'
+      : fix ? 'The thread’s agent merges the destination branch into this thread and resolves the conflicts. Then merge the thread again.'
+      : 'After a successful merge, stops this thread’s processes and removes the thread, its branch, and its worktree folder, including ignored files. Shared applications stay running.';
+    const blocker = !info ? '' : discard ? (finish.wasMerged && !merged ? 'This thread changed, so removing it could lose work. Cancel and open Discard thread again to review it.' : '') : info.blocker || '';
+    sheetStatus.textContent = busy ? (checkout ? 'Discarding changes…' : discard ? 'Removing thread…' : 'Merging and removing thread…') : [finish.error, blocker].filter(Boolean).join(' ');
+    confirm.textContent = agent ? 'Discard thread' : merged ? 'Remove thread' : discard ? (checkout ? 'Discard and close thread' : 'Discard and remove thread') : fix ? 'Ask agent to fix conflicts' : 'Merge and remove thread';
+    confirm.classList.toggle('ph-danger', discard && !merged);
+    confirm.disabled = busy || !info || !!blocker;
+    cancel.textContent = busy ? 'Close' : 'Cancel';
+    base.disabled = busy;
+  }
+  confirm.onclick = () => {
+    if (!finish || confirm.disabled) return;
+    const {thread, action, info} = finish;
+    if (action === 'merge' && finish.agentMerge) { askAgent(finish.agentMerge); return; }
+    finish.error = '';
+    const sent = thread.kind === 'thread' ? send('phone.thread.discard', {sid, id: thread.id})
+      : send('phone.thread.finish', {sid, name: thread.id, base: info.base, method: action === 'discard' ? (info.mergedBase ? 'cleanup' : 'discard') : 'merge', sourceHead: info.sourceHead, targetHead: info.targetHead});
+    if (sent) finish.busy = true; else finish.error = 'Libro is not connected. Try again in a moment.';
+    renderSheet();
+  };
+  // The conflict fix goes to the thread's agent, which the phone reaches only while it shows that terminal.
+  function askAgent(request) {
+    if (!request.appID || !open || open.panel.id !== request.appID || !window.__libroSendPageToolPrompt(request.prompt, true, request.appID)) {
+      finish.error = request.appID ? 'Open the thread’s agent, then merge again.' : 'Start an agent in this thread, then merge again.';
+      renderSheet();
+      return;
+    }
+    closeSheet();
+    flash('Merge request sent to the thread’s agent');
+  }
+  cancel.onclick = closeSheet;
+  sheet.addEventListener('close', () => { finish = null; });
+  // A tap on the dimmed page beside the sheet closes it.
+  sheet.addEventListener('click', event => {
+    const box = sheet.getBoundingClientRect();
+    if (event.target === sheet && (event.clientY < box.top || event.clientY > box.bottom || event.clientX < box.left || event.clientX > box.right)) closeSheet();
+  });
+  // Another destination is a new preview; an error about the previous one does not apply.
+  base.onchange = () => { finish.error = ''; previewFinish(base.value); };
+  function finished(nextThreads, nextProjects, reply) {
+    const pending = finish && finish.busy ? finish : null;
+    // A busy sheet stays open while the list changes.
+    update(nextThreads, nextProjects);
+    if (pending && finish === pending) {
+      pending.busy = false;
+      if (reply.error) {
+        pending.error = reply.error;
+        if (reply.agentMerge) { pending.agentMerge = reply.agentMerge; renderSheet(); } else if (pending.thread.kind === 'thread') renderSheet(); else previewFinish(pending.info.base);
+        return;
+      }
+      closeSheet();
+    }
+    flash(reply.error || reply.message || '');
+  }
+
   function showList() {
     closeMenu();
+    if (finish && !finish.busy) closeSheet();
+    flash('');
     closeTerminal();
     open = null;
     root.dataset.view = 'list';
@@ -498,6 +655,7 @@
   larger.onclick = () => setFontSize(fontSize + 1);
   back.onclick = () => { if (history.state && typeof history.state.thread === 'string') history.back(); else showList(); };
   window.addEventListener('popstate', () => {
+    if (finish && !finish.busy) closeSheet();
     if (history.state && history.state.picker) { if (picker.hidden) openPicker(false); return; }
     if (!picker.hidden) { closePicker(); return; }
     const id = hashThread();
@@ -532,7 +690,7 @@
   window.addEventListener('libro-agent-status', () => { if (open && !menuLayer.hidden) renderTabs(); });
   setInterval(refresh, 4000);
 
-  window.libroPhone = {update, created, failed};
+  window.libroPhone = {update, created, failed, preview, finished};
   const start = hashThread();
   if (threads.some(item => item.id === start)) {
     // The back gesture returns to the list, not out of Libro.
