@@ -200,6 +200,7 @@ One layout is saved per Libro instance. Only the first window restores it. Reloa
 - Preview a page on a device: `m` cycles SM (412×892), MD, and XL tablet sizes, then back to normal. `M` turns the device sideways. The page shows inside a phone or tablet frame.
 - Ask the agent about part of a page: press `a` and click an element, or `d` and draw a box around it. Type a short note and it is pasted into the agent, together with that part of the page.
 - Send a page: press `P`. Press **Send to agent** right away to send the whole page, or first draw arrows, rectangles and lines right over the app. A note and shape descriptions are optional; click a shape to describe it.
+- In a plain browser, the panel shows local applications (`localhost`, `127.0.0.1`) and opens other sites in a new tab. Libro serves each local `http` application through its own proxy port that removes only the headers forbidding embedding (`X-Frame-Options`, CSP `frame-ancestors`). Browsing keys and page tools need the desktop app.
 - Show an image, PDF, or HTML file from a Libro terminal with `libro open FILE`. It opens beside that terminal, and later files reuse the same panel. In Nvim, `o` in the file explorer, `gx`, and `Space b v` show files this way.
 
 ![Browser panel open next to other tools](demo/browser-panel.png)

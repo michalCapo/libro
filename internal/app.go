@@ -730,6 +730,7 @@ func RunServer(assets embed.FS, args []string) error {
 	registerReposActions(app)
 	registerReleasesActions(app)
 	registerVoiceRoutes(app)
+	registerBrowserFrameRoutes(app)
 	registerBackendAttachments(app)
 	registerWorkspaceAction(app, "app.notify", func(_ *r.Context, in actionAppNotifyInput) (r.Result, error) {
 		title := in.Title

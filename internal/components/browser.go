@@ -1414,9 +1414,21 @@ function loadBrowserFallbackFrame(frame, url) {
 	var embed = url === 'about:blank' || isLocalPreviewURL(url);
 	frame.setAttribute('data-browser-url', url);
 	if (embed && url !== 'about:blank') frame.setAttribute('data-browser-local-url', url);
-	frame.setAttribute('src', embed ? url : 'about:blank');
 	frame.style.visibility = embed ? '' : 'hidden';
 	updateBrowserFallbackUI(frame);
+	if (!embed) { frame.setAttribute('src', 'about:blank'); return; }
+	browserFrameURL(url).then(function(src) {
+		if (frame.getAttribute('data-browser-url') === url) frame.setAttribute('src', src);
+	});
+}
+
+// Local applications often forbid framing. Libro serves them through a proxy
+// on its own port that drops only those headers; Libro's own pages need none.
+function browserFrameURL(url) {
+	if (!/^http:/i.test(url) || new URL(url).host === location.host) return Promise.resolve(url);
+	return fetch('/browser/frame?url=' + encodeURIComponent(url), {headers: {'X-Libro-Session': window.__libroWorkspaceSID}})
+		.then(function(res) { return res.ok ? res.json() : {}; })
+		.then(function(data) { return data.url || url; }, function() { return url; });
 }
 
 function updateBrowserFallbackUI(frame) {
@@ -1426,7 +1438,7 @@ function updateBrowserFallbackUI(frame) {
 	var notice = document.querySelector('[data-browser-fallback-notice="' + appID + '"]');
 	if (notice) notice.style.display = hasURL ? 'block' : 'none';
 	var text = document.querySelector('[data-browser-fallback-text="' + appID + '"]');
-	if (text) text.textContent = isLocalPreviewURL(url) ? 'Some local pages block embedded previews. ' : 'This site opens in a new browser tab. ';
+	if (text) text.textContent = isLocalPreviewURL(url) ? '' : 'This site opens in a new browser tab. ';
 	var link = document.querySelector('[data-browser-external-link="' + appID + '"]');
 	if (link) link.setAttribute('href', url);
 	var host = frame.closest('[data-app-content]');

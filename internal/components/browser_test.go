@@ -71,7 +71,7 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 let script = '';
 process.stdin.on('data', data => script += data);
-process.stdin.on('end', () => {
+process.stdin.on('end', async () => {
   for (const electron of [false, true]) {
     const listeners = {};
     const observers = [];
@@ -102,7 +102,8 @@ process.stdin.on('end', () => {
     };
     const window = { addEventListener() {}, focus() {} };
     if (electron) window.libroElectron = {};
-    const context = { window, document, URL, setTimeout() {}, MutationObserver: class { constructor(fn) { observers.push(fn); } observe() {} } };
+    const fetch = async target => ({ ok: true, json: async () => ({ url: new URL(new URL(target, 'http://x').searchParams.get('url')).pathname.replace(/^/, 'http://localhost:9999') }) });
+    const context = { window, document, URL, fetch, location: { host: 'localhost:8100' }, setTimeout() {}, MutationObserver: class { constructor(fn) { observers.push(fn); } observe() {} } };
     vm.runInNewContext(script, context);
     assert.equal(notice.style.display, 'none');
     assert.ok(!loading.removed);
@@ -132,7 +133,8 @@ process.stdin.on('end', () => {
       assert.equal(window.__libroWebviews.test, undefined);
     } else {
       assert.equal(window.__libroWebviews.test, undefined);
-      assert.equal(iframe.attrs.src, url);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(iframe.attrs.src, 'http://localhost:9999/preview');
       assert.equal(iframe.style.display, 'block');
       assert.equal(notice.style.display, 'block');
       assert.equal(link.href, url);
