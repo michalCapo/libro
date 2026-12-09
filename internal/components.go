@@ -1248,14 +1248,32 @@ func showProjectJS(projectName string) r.Result {
 })();`, projectMainID(projectName))
 }
 
+// keepOneProjectCopyJS removes a second copy of a project's div. Another page in the
+// session resets the server's record of rendered projects, so this page may already
+// hold the project when it is appended again, and both copies would show. The old copy
+// stays when it holds the same panels, so they keep running; otherwise the new one replaces it.
+func keepOneProjectCopyJS(projectName string) r.Result {
+	return clientScript(`
+(function(){
+	var w=document.getElementById(props[1]);
+	if(!w)return;
+	var copies=Array.prototype.filter.call(w.children,function(el){return el.id===props[0];});
+	if(copies.length<2)return;
+	var panels=function(el){return Array.prototype.map.call(el.querySelectorAll('[id^="frame-"][data-app-id]'),function(f){return f.dataset.appId;}).sort().join(' ');};
+	var fresh=copies.pop();
+	if(panels(copies[0])===panels(fresh)){fresh.remove();copies.shift();}
+	copies.forEach(function(el){el.remove();});
+})();`, projectMainID(projectName), MainAreaID)
+}
+
 // switchProjectJS returns JS that hides all project divs and shows the target.
 // If the target div doesn't exist yet, newContent is appended to the wrapper.
 func switchProjectJS(toProject string, newContent *r.Node) r.Result {
 	hideJS := hideAllProjectsJS()
 
 	if newContent != nil {
-		// Hide all existing, then append new content (which is visible by default)
-		return r.Merge(hideJS, r.Result{}.Append(MainAreaID, newContent))
+		// Hide all existing, then append new content (which is visible by default).
+		return r.Merge(hideJS, trustedResponse(parkFloatingPopupsJS()), r.Result{}.Append(MainAreaID, newContent), keepOneProjectCopyJS(toProject), showProjectJS(toProject))
 	}
 
 	// Target already exists in DOM — hide all, show target

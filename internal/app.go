@@ -1814,6 +1814,8 @@ func discardAgentThread(sid, id string) (r.Result, error) {
 
 // closeWorkspace closes every panel and terminal in the named workspace (active by default).
 func closeWorkspace(sid, name string) (r.Result, error) {
+	// A worktree thread not opened since the start has no project yet.
+	restoreWorktreeProject(sm, sid, name)
 	state := sm.Get(sid)
 	if name == "" {
 		name = state.ActiveProject
