@@ -146,7 +146,7 @@ func RunHolder(desktop bool) error {
 	} else if link, err := auth.loginURL("localhost", "/"); err == nil {
 		log.Printf("Libro listening on http://localhost:%s; sign in with %s (once, within %s; libro url prints a new link)", Port(), link, loginCodeTTL)
 	}
-	return http.Serve(front, loopbackHostOnly(h.auth.guard(h.frontHandler())))
+	return http.Serve(front, loopbackHostOnly(phoneWebHosts(h.phonePages(), h.auth.guard(h.frontHandler()))))
 }
 
 func (h *holder) handleSignals() {
@@ -172,17 +172,29 @@ func (h *holder) frontHandler() http.Handler {
 		}
 		// A swap waits for requests such as a Git push to finish. Sockets stay
 		// open for the page's life, so they are not waited for.
-		counted := !strings.EqualFold(req.Header.Get("Upgrade"), "websocket")
-		ctx, cancel := context.WithTimeout(req.Context(), swapWait)
-		addr, done := h.acquire(ctx, counted)
-		cancel()
-		if addr == "" {
-			http.Error(w, "Libro is starting", http.StatusServiceUnavailable)
-			return
-		}
-		defer done()
-		h.proxy(addr).ServeHTTP(w, req)
+		h.passOn(w, req, !strings.EqualFold(req.Header.Get("Upgrade"), "websocket"))
 	})
+}
+
+// phonePages passes the phone's Browser panel pages to the server, which
+// checks the phone's ticket cookie; they have no Libro sign-in and never reach
+// terminals. A swap does not wait for them.
+func (h *holder) phonePages() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { h.passOn(w, req, false) })
+}
+
+// passOn sends a request to the server; a counted one holds a swap until it ends.
+// While a server starts or is replaced, the request waits for it.
+func (h *holder) passOn(w http.ResponseWriter, req *http.Request, counted bool) {
+	ctx, cancel := context.WithTimeout(req.Context(), swapWait)
+	addr, done := h.acquire(ctx, counted)
+	cancel()
+	if addr == "" {
+		http.Error(w, "Libro is starting", http.StatusServiceUnavailable)
+		return
+	}
+	defer done()
+	h.proxy(addr).ServeHTTP(w, req)
 }
 
 // requestWait bounds how long a swap waits for running requests, and then for

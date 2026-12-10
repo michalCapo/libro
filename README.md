@@ -130,9 +130,21 @@ general thread without a folder, an own worktree of a Git project, or the
 project folder. The new thread starts the default agent and opens on the
 phone; the desktop lists it, but stays on its current thread.
 
+A Browser panel that shows a local address, such as `http://localhost:5173`,
+shows the live page on the phone, where links, forms, sign-in and WebSocket
+updates work. Libro passes the page on under a host name one label below the
+phone's address, such as `w-1a2b3c4d5e6f.c-1234.localhost`, so the page keeps
+its own cookies and cannot use Libro's sign-in. Libro passes on only the local
+addresses of open Browser panels, and only to a phone signed in to Libro.
+Navigation on the phone does not change the desktop; when the desktop shows
+another address, the phone follows it. While the application is stopped, the
+phone shows a message and loads the page once the application runs. Other
+addresses open in the phone's browser. The Vemari Android app allows these host
+names since December 2026.
+
 The phone page does not switch what the desktop window shows. A terminal takes
 the size of the device that typed in it last, and returns to the desktop size
-when the phone leaves it. Browser and other panels need the desktop app. Anyone with the token and a sign-in
+when the phone leaves it. Other panels, such as Files, need the desktop app. Anyone with the token and a sign-in
 link can run commands on the computer, so keep both private. Do not use
 `--public`: Libro rejects public addresses.
 

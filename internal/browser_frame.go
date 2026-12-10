@@ -119,16 +119,7 @@ func browserFrameProxy(target, proxy *url.URL) http.Handler {
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			resp.Header.Del("X-Frame-Options")
-			for _, name := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
-				values := resp.Header.Values(name)
-				resp.Header.Del(name)
-				for _, value := range values {
-					if value = withoutFrameAncestors(value); value != "" {
-						resp.Header.Add(name, value)
-					}
-				}
-			}
+			allowFraming(resp.Header)
 			if location, err := resp.Request.URL.Parse(resp.Header.Get("Location")); err == nil && resp.Header.Get("Location") != "" && sameOrigin(location, target) {
 				location.Scheme, location.Host = proxy.Scheme, proxy.Host
 				resp.Header.Set("Location", location.String())
@@ -168,6 +159,20 @@ func dialLoopback(ctx context.Context, network, addr string) (net.Conn, error) {
 		}
 	}
 	return nil, err
+}
+
+// allowFraming drops the headers that forbid showing a page in a frame.
+func allowFraming(header http.Header) {
+	header.Del("X-Frame-Options")
+	for _, name := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
+		values := header.Values(name)
+		header.Del(name)
+		for _, value := range values {
+			if value = withoutFrameAncestors(value); value != "" {
+				header.Add(name, value)
+			}
+		}
+	}
 }
 
 // withoutFrameAncestors removes the frame-ancestors directive from every

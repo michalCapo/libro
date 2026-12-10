@@ -89,6 +89,9 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-terminal:not([data-connection=""])[data-connection]::after{content:attr(data-connection);position:absolute;z-index:10;top:calc(8px + var(--ph-terminal-hidden,0px));left:50%;transform:translateX(-50%);padding:4px 12px;border-radius:12px;background:var(--ph-raised);color:var(--ph-muted);font-size:12px;white-space:nowrap;pointer-events:none}
 .ph-root[data-terminal=false] .ph-screen,.ph-root[data-terminal=true] .ph-note,.ph-root[data-terminal=false] .ph-keys{display:none}
 .ph-note{flex:1;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--ph-muted)}
+.ph-note a{color:var(--ph-accent);overflow-wrap:anywhere}
+.ph-root[data-terminal=web] :is(.ph-note,.ph-keys){display:none}
+.ph-web{position:absolute;inset:0;width:100%;height:100%;border:0;background:#fff}
 
 /* Keys a phone keyboard lacks; typing goes into the terminal itself. */
 .ph-keys{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;flex-shrink:0;padding:6px max(8px,env(safe-area-inset-right)) max(6px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}

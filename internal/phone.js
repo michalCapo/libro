@@ -11,7 +11,7 @@
   const statusText = {working: 'agents working', done: 'all agents done'};
   // The card icon as the desktop sidebar shows it: the agent status, otherwise the kind of thread.
   const cardIcon = {working: 'sync', done: 'check_circle_outline', worktree: 'account_tree'};
-  const kindIcon = {agent: 'smart_toy', tool: 'build', terminal: 'terminal', other: 'public'};
+  const kindIcon = {agent: 'smart_toy', tool: 'build', terminal: 'terminal', browser: 'public', other: 'web_asset'};
   // Keys a phone keyboard lacks, on two rows after the picture key: Esc, Tab and the
   // answers 1–3 above, Ctrl+C (^C), the arrows and a wide Enter below. A key with an
   // icon shows it; its name stays for screen readers.
@@ -332,14 +332,20 @@
     if (push) history.pushState({thread: thread.id}, '', threadHash(thread.id));
     const same = open && open.panel.id === panel.id && open.panel.terminal === panel.terminal && open.el;
     if (!same) closeTerminal();
-    open = {thread, panel, el: same ? open.el : null};
+    // A Browser panel keeps its page while the list changes.
+    const page = open && open.panel.id === panel.id ? open : null;
+    if (open && !page) closeWeb();
+    open = {thread, panel, el: same ? open.el : null, frame: page && page.frame, page: page ? page.page : '', request: page && page.request};
     // A reload, such as after a new Libro version, returns to this panel.
     try { sessionStorage.setItem('libro.phone.panel', JSON.stringify({thread: thread.id, panel: panel.id})); } catch (_) {}
     root.dataset.view = 'panel';
     title.textContent = threadTitle(thread);
     // Without tabs, the subtitle names the shown panel when the thread has more than one.
-    subtitle.textContent = [thread.title ? threadPlace(thread) : thread.branch ? thread.project || '' : '', thread.panels.length > 1 ? panel.name : ''].filter(Boolean).join(' · ');
+    // A Browser panel names the page the desktop shows.
+    const shownName = panel.kind === 'browser' && panel.url ? panel.url.replace(/^https?:\/\//, '') : thread.panels.length > 1 ? panel.name : '';
+    subtitle.textContent = [thread.title ? threadPlace(thread) : thread.branch ? thread.project || '' : '', shownName].filter(Boolean).join(' · ');
     renderTabs();
+    if (panel.kind === 'browser') { showWeb(panel); return; }
     const terminal = !!panel.terminal;
     root.dataset.terminal = String(terminal);
     note.textContent = terminal ? '' : panel.kind === 'other' ? 'This panel opens in the Libro desktop app.' : 'This terminal is not running.';
@@ -354,6 +360,58 @@
       open.el = host;
       window.__libroMountTerminal(host);
     }
+  }
+
+  // A Browser panel's local page shows through Libro under a host name of its own, one
+  // label under this page's (see phone_web.go). The phone's page stays until the desktop
+  // shows another address.
+  function showWeb(panel) {
+    const address = panel.url && panel.url !== 'about:blank' ? panel.url : '';
+    if (!address || !panel.local) {
+      closeWeb();
+      open.page = '';
+      webNote(address ? 'This page opens in the phone’s browser: ' : 'This panel shows no page.', address);
+      return;
+    }
+    root.dataset.terminal = 'web';
+    if (open.frame && open.page === address) return;
+    open.page = address;
+    open.request = String(++requests);
+    if (!send('phone.web.open', {sid, panel: panel.id, request: open.request})) {
+      // The next refresh tries again.
+      open.page = '';
+      open.retry = true;
+      webNote('Libro is not connected. Try again in a moment.');
+    }
+  }
+  function web(request, reply) {
+    if (!open || open.request !== request) return;
+    if (reply.error) { closeWeb(); open.page = ''; webNote(reply.error); return; }
+    const host = location.hostname;
+    const base = host === 'localhost' || host.endsWith('.localhost') ? host : 'localhost';
+    if (!open.frame) {
+      open.frame = node('iframe', 'ph-web');
+      open.frame.title = open.panel.name;
+      screen.replaceChildren(open.frame);
+    }
+    open.frame.src = location.protocol + '//' + reply.label + '.' + base + (location.port ? ':' + location.port : '') + reply.enter;
+  }
+  function webNote(text, link) {
+    root.dataset.terminal = 'false';
+    const message = node('p', '', text);
+    if (link) {
+      const anchor = node('a', '', link);
+      anchor.href = link;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener';
+      message.append(anchor);
+    }
+    note.replaceChildren(message);
+  }
+  function closeWeb() {
+    if (!open || !open.frame) return;
+    open.frame.remove();
+    open.frame = null;
   }
 
   // The thread's state on the sheet: {thread, action, info, agentMerge, request, busy, error, wasMerged}.
@@ -498,7 +556,9 @@
   }
 
   function refresh() {
-    if (document.visibilityState === 'visible' && window.__ws) __ws.call('phone.list', {sid});
+    if (document.visibilityState !== 'visible' || !window.__ws) return;
+    __ws.call('phone.list', {sid});
+    if (open && open.retry) { open.retry = false; showWeb(open.panel); }
   }
 
   function sendKeys(data) {
@@ -653,7 +713,15 @@
   }
   smaller.onclick = () => setFontSize(fontSize - 1);
   larger.onclick = () => setFontSize(fontSize + 1);
-  back.onclick = () => { if (history.state && typeof history.state.thread === 'string') history.back(); else showList(); };
+  // Back returns to the list in one step, past the steps a Browser panel's page took in its frame.
+  back.onclick = () => {
+    if (!history.state || typeof history.state.thread !== 'string') { showList(); return; }
+    const index = window.navigation && navigation.currentEntry ? navigation.currentEntry.index : 0;
+    if (index > 0) { navigation.traverseTo(navigation.entries()[index - 1].key); return; }
+    // Without the Navigation API, history.back() could only step back in the page's frame.
+    if (open && open.frame) { history.replaceState(null, '', location.pathname); showList(); return; }
+    history.back();
+  };
   window.addEventListener('popstate', () => {
     if (finish && !finish.busy) closeSheet();
     if (history.state && history.state.picker) { if (picker.hidden) openPicker(false); return; }
@@ -708,7 +776,7 @@
   window.addEventListener('libro-agent-status', () => { if (open && !menuLayer.hidden) renderTabs(); });
   setInterval(refresh, 4000);
 
-  window.libroPhone = {update, created, failed, preview, finished};
+  window.libroPhone = {update, created, failed, preview, finished, web};
   const start = hashThread();
   if (threads.some(item => item.id === start)) {
     // The back gesture returns to the list, not out of Libro.

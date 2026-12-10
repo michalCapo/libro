@@ -1765,7 +1765,8 @@ func RunServer(assets embed.FS, args []string) error {
 	if err := terminals.call("ready", listener.Addr().String(), nil); err != nil {
 		return err
 	}
-	return http.Serve(listener, mux)
+	// Panel pages for the phone never reach Libro's own routes.
+	return http.Serve(listener, phoneWebHosts(fromHolder(token, http.HandlerFunc(servePhoneWeb)), mux))
 }
 
 // holderCommandHandler ends this server when the holder asks: detach for a

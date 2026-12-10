@@ -25,8 +25,10 @@ type phonePanel struct {
 	ID       string `json:"id"`
 	Terminal string `json:"terminal,omitempty"` // set while the terminal runs
 	Name     string `json:"name"`
-	Kind     string `json:"kind"` // agent, tool, terminal or other
+	Kind     string `json:"kind"` // agent, tool, terminal, browser or other
 	Status   string `json:"status,omitempty"`
+	URL      string `json:"url,omitempty"`   // the page a Browser panel shows on the desktop
+	Local    bool   `json:"local,omitempty"` // the phone shows it through Libro
 }
 
 type phoneThread struct {
@@ -86,6 +88,10 @@ func registerPhone(app *r.App) {
 			log.Printf("libro: phone thread update: %v", err)
 		}
 		return clientScript("if(window.libroPhone)libroPhone.created(props[0],props[1],props[2]);", phoneThreads(state), phoneProjects(state), workspace), nil
+	})
+	// A Browser panel's local page opens on the phone through Libro (see phone_web.go).
+	registerWorkspaceAction(app, "phone.web.open", func(_ *r.Context, in phoneWebInput) (r.Result, error) {
+		return clientScript("if(window.libroPhone)libroPhone.web(props[0],props[1]);", in.Request, phoneWebOpen(in.Panel)), nil
 	})
 	// Close, discard and merge do what the desktop's thread menu does; the desktop stays on its workspace.
 	registerWorkspaceAction(app, "phone.thread.close", func(_ *r.Context, in actionProjectCloseInput) (r.Result, error) {
@@ -294,18 +300,13 @@ func phoneRedirect(next http.Handler) http.Handler {
 	})
 }
 
-// phoneThreads lists open workspaces with panels: the general one, projects,
-// then threads, in the order the desktop keeps them.
-func phoneThreads(state *AppState) []phoneThread {
-	type workspace struct {
-		id   string
-		apps []Application
-	}
-	var open []workspace
-	sm.mu.RLock()
+// phoneOpenWorkspaces lists open workspaces with panels: the general one,
+// projects, then threads, in the order the desktop keeps them. The caller holds sm.mu.
+func phoneOpenWorkspaces(state *AppState) []string {
+	var open []string
 	add := func(id string) {
-		if apps := state.workspaceApps(id); len(apps) > 0 && !state.closedWorkspaces[id] {
-			open = append(open, workspace{id, append([]Application(nil), apps...)})
+		if len(state.workspaceApps(id)) > 0 && !state.closedWorkspaces[id] {
+			open = append(open, id)
 		}
 	}
 	add("") // agents started outside a project run in ~/general
@@ -314,6 +315,20 @@ func phoneThreads(state *AppState) []phoneThread {
 	}
 	for _, thread := range state.Threads {
 		add(thread.ID)
+	}
+	return open
+}
+
+// phoneThreads lists the open workspaces and their panels.
+func phoneThreads(state *AppState) []phoneThread {
+	type workspace struct {
+		id   string
+		apps []Application
+	}
+	var open []workspace
+	sm.mu.RLock()
+	for _, id := range phoneOpenWorkspaces(state) {
+		open = append(open, workspace{id, append([]Application(nil), state.workspaceApps(id)...)})
 	}
 	sm.mu.RUnlock()
 
@@ -324,6 +339,9 @@ func phoneThreads(state *AppState) []phoneThread {
 		phoneThreadLabel(state, &item, ws.apps)
 		for _, app := range ws.apps {
 			panel := phonePanel{ID: app.ID, Name: workspaceAppName(app), Kind: "other"}
+			if isPhoneBrowser(app) {
+				panel.Kind, panel.URL, panel.Local = "browser", app.URL, phoneWebTarget(app.URL) != nil
+			}
 			// Managed child agents run without a saved command, so the running PTY decides.
 			if app.Type == AppTypeTerminal {
 				switch appDock(app) {
