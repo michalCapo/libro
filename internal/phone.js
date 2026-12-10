@@ -673,6 +673,24 @@
   }
   if (viewport) { viewport.addEventListener('resize', fitViewport); viewport.addEventListener('scroll', fitViewport); fitViewport(); }
 
+  // While the phone keyboard is open it covers the terminal's top rows instead of making the terminal shorter. A new
+  // size makes an agent such as Claude Code draw its screen again, and a screen taller than the terminal then stays
+  // on it twice. The keyboard counts as open while the visible area is clearly shorter than the page.
+  let fullWidth = 0, fullHeight = 0;
+  function fitScreen() {
+    const width = screen.clientWidth, height = screen.clientHeight;
+    if (!width || !height) return;
+    const keyboard = !!viewport && viewport.height < window.innerHeight - 120;
+    if (!keyboard || width !== fullWidth || height > fullHeight) { fullWidth = width; fullHeight = height; }
+    let hidden = fullHeight - height;
+    // A prompt in the covered rows, as in a new shell, makes the terminal shorter after all.
+    const input = hidden && open && open.el && open.el.querySelector('.xterm-helper-textarea');
+    if (input && input.getBoundingClientRect().top - open.el.getBoundingClientRect().top < hidden) hidden = 0;
+    root.style.setProperty('--ph-terminal-height', height + hidden + 'px');
+    root.style.setProperty('--ph-terminal-hidden', hidden + 'px');
+  }
+  if (window.ResizeObserver) new ResizeObserver(fitScreen).observe(screen);
+
   // A phone that slept or lost its network gives up on the terminal socket; open it again.
   let hiddenAt = 0;
   function reconnect() {

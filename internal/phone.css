@@ -80,11 +80,13 @@ html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none;backgrou
 .ph-sheet-actions .ph-sheet-confirm.ph-danger{background:var(--ph-danger)!important}
 .ph-sheet-actions button:disabled{opacity:.5}
 
-.ph-screen{flex:1;min-height:0;position:relative;background:var(--ph-terminal)}
-.ph-terminal{position:absolute;inset:0;overflow:hidden}
+/* The terminal keeps its height while the phone keyboard is open: it stays on the keys and its top rows are hidden.
+   Clip, where supported: the browser must not scroll it to show the focused input. */
+.ph-screen{flex:1;min-height:0;position:relative;overflow:hidden;overflow:clip;background:var(--ph-terminal)}
+.ph-terminal{position:absolute;inset:auto 0 0;height:var(--ph-terminal-height,100%);overflow:hidden;overflow:clip}
 /* The screen shows the terminal's own surface at its edges, as on the desktop. */
 .ph-terminal .xterm,.ph-terminal .xterm-viewport{background:transparent!important}
-.ph-terminal:not([data-connection=""])[data-connection]::after{content:attr(data-connection);position:absolute;z-index:10;top:8px;left:50%;transform:translateX(-50%);padding:4px 12px;border-radius:12px;background:var(--ph-raised);color:var(--ph-muted);font-size:12px;white-space:nowrap;pointer-events:none}
+.ph-terminal:not([data-connection=""])[data-connection]::after{content:attr(data-connection);position:absolute;z-index:10;top:calc(8px + var(--ph-terminal-hidden,0px));left:50%;transform:translateX(-50%);padding:4px 12px;border-radius:12px;background:var(--ph-raised);color:var(--ph-muted);font-size:12px;white-space:nowrap;pointer-events:none}
 .ph-root[data-terminal=false] .ph-screen,.ph-root[data-terminal=true] .ph-note,.ph-root[data-terminal=false] .ph-keys{display:none}
 .ph-note{flex:1;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--ph-muted)}
 
