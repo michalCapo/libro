@@ -722,6 +722,8 @@ html.dark .ws-repos{--ws-repos-changed:#f0a347;--ws-repos-push:#8aa7ff;--ws-repo
 .ws-finish-dialog .ws-agent-command{box-sizing:border-box;width:100%;min-width:0}
 .ws-finish-summary{max-height:220px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:4px 0;background:var(--ws-sunken);border-radius:8px;font-size:12px}
 .ws-finish-status{margin:0;overflow-wrap:anywhere}
+.ws-finish-dirty:not([hidden]){display:flex;flex-direction:column;gap:4px}
+.ws-finish-dirty-label{margin:8px 0 0;font-weight:600;overflow-wrap:anywhere}
 .ws-finish-dialog .ws-agent-actions{justify-content:flex-end;flex-wrap:wrap}
 .ws-finish-dialog [hidden]{display:none}
 .ws-thread-menu-item{display:block;width:100%;padding:9px 10px;border:0;border-radius:6px;background:transparent;color:var(--ws-fg);font:inherit;text-align:left;cursor:pointer}

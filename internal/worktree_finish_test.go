@@ -111,6 +111,9 @@ func TestFinishThreadDirtyAndConflictPreserveWorktree(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if kind == "target-dirty" && (len(info.TargetFiles) != 1 || info.TargetFiles[0].Path != "untracked.txt") {
+				t.Fatalf("preview missed the destination's uncommitted file: %+v", info.TargetFiles)
+			}
 			if kind == "stale" {
 				commitFinishFile(t, branch, "later.txt", "later\n")
 			}

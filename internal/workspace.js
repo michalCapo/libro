@@ -483,7 +483,9 @@
     const form = node('form', '');
     const field = (text, input, id) => { input.id = id; const label = node('label', '', text); label.htmlFor = id; form.append(label, input); return label; };
     const base = node('select', 'ws-agent-command'); const baseLabel = field('Destination branch', base, 'finish-thread-base');
-    const summary = node('pre', 'ws-finish-summary', 'Loading changes…'); summary.setAttribute('aria-label', 'Changes to integrate'); form.append(summary);
+    const summary = node('pre', 'ws-finish-summary', 'Loading changes…'); summary.setAttribute('aria-label', 'Changes to integrate');
+    const summaryLabel = node('p', 'ws-finish-dirty-label');
+    const dirty = node('div', 'ws-finish-dirty'); dirty.hidden = true; form.append(summaryLabel, summary, dirty);
     const message = node('input', 'ws-agent-command'); message.value = project.branch; message.maxLength = 200;
     const messageLabel = field('Commit message', message, 'finish-thread-message');
     const body = node('textarea', 'ws-agent-command'); body.rows = 3; const bodyLabel = field('Pull request description', body, 'finish-thread-body');
@@ -495,7 +497,7 @@
     const submit = node('button', 'ws-launch', discard ? discardLabel : 'Merge and remove thread'); submit.type = 'submit'; submit.disabled = true; submit.classList.toggle('ws-launch-danger', discard);
     actions.append(cancel, submit); form.append(note, status, actions); dialog.append(title, source, form); root.append(dialog);
     // A discard first checks for changes; with nothing to lose it runs without asking.
-    const state = {name, dialog, form, base, method, summary, status, submit, cancel, info:null, busy:false, request:'', discard, checkout:!!checkout, quick:discard}; finishDialog = state;
+    const state = {name, dialog, form, base, method, summary, dirty, status, submit, cancel, info:null, busy:false, request:'', discard, checkout:!!checkout, quick:discard}; finishDialog = state;
     function update() {
       const pr = !discard && method === 'pr';
       // An agent merged this thread, so removing it loses no commits and is not a discard.
@@ -505,6 +507,7 @@
       base.hidden = baseLabel.hidden = discard;
       message.hidden = messageLabel.hidden = discard || method === 'merge'; messageLabel.textContent = pr ? 'Pull request title' : 'Commit message';
       body.hidden = bodyLabel.hidden = !pr;
+      summaryLabel.hidden = discard; summaryLabel.textContent = pr ? 'Commits to push' : 'Commits to merge';
       note.textContent = merged ? 'Removes this thread, its branch, and its worktree folder, including ignored files. Stops its processes. Shared applications stay running.' : pr ? 'Pushes this branch to origin and creates a draft PR using GitHub CLI. The thread and worktree stay open.' : checkout ? 'Permanently deletes uncommitted changes and new files in this folder. Stops its processes and closes the thread. The branch, its commits and ignored files stay.' : discard ? 'Permanently deletes this thread, its branch, and its worktree folder, including uncommitted and ignored files. Stops its processes. Shared applications stay running.' : 'After a successful merge, stops this thread’s processes and removes the thread, its branch, and its worktree folder, including ignored files. Shared applications stay running. Conflicts keep the thread open.';
       // The preview found conflicts, so the action asks the thread's agent to fix them instead of merging.
       const fix = !discard && !pr && !!state.agentMerge;
@@ -518,7 +521,7 @@
       if (!submit.disabled && !state.focused && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) { state.focused = true; submit.focus(); }
     }
     function preview() {
-      state.info = null; state.agentMerge = null; state.request = crypto.randomUUID(); summary.textContent = 'Loading changes…'; update();
+      state.info = null; state.agentMerge = null; state.request = crypto.randomUUID(); summary.textContent = 'Loading changes…'; dirty.replaceChildren(); dirty.hidden = true; update();
       call('thread.finish.preview', {name, base:base.value, request:state.request});
     }
     function show() {
@@ -546,6 +549,18 @@
     if (!discard) show();
     preview();
   }
+  const fileState = code => code === '??' ? 'new' : /U|AA|DD/.test(code) ? 'conflict' : code.includes('D') ? 'deleted' : code.includes('R') ? 'renamed' : code.includes('C') ? 'copied' : code.includes('A') ? 'added' : 'modified';
+  // Lists the uncommitted files that block the action: the thread's, and for a merge also the destination checkout's.
+  function finishDirty(state, info) {
+    const lists = state.discard ? [] : [[info.dirtyFiles, 'Uncommitted in this thread (' + info.branch + ')'], ...(state.method === 'pr' ? [] : [[info.targetFiles, 'Uncommitted in ' + info.base + ' (' + info.targetPath + ')']])];
+    state.dirty.replaceChildren();
+    lists.filter(([files]) => files?.length).forEach(([files, label]) => {
+      const rows = files.map(file => fileState(file.code).padEnd(10) + file.path);
+      const list = node('pre', 'ws-finish-summary', rows.join('\n')); list.setAttribute('aria-label', label);
+      state.dirty.append(node('p', 'ws-finish-dirty-label', label + ': ' + rows.length + (rows.length === 1 ? ' file' : ' files')), list);
+    });
+    state.dirty.hidden = !state.dirty.children.length;
+  }
   function finishThreadPreview(request, reply) {
     const state = finishDialog; if (!state || state.request !== request || state.busy) return;
     if (reply.error) { state.status.textContent = reply.error; state.summary.textContent = ''; state.show(); return; }
@@ -562,6 +577,7 @@
     (reply.info.branches || []).forEach(branch => { const option = node('option', '', branch); option.value = branch; state.base.append(option); });
     state.base.value = reply.info.base;
     state.summary.textContent = reply.info.mergedBase && state.discard ? 'All commits are already in ' + reply.info.mergedBase + '.' : state.discard ? (reply.info.dirty || (state.checkout ? 'No uncommitted changes.' : 'No uncommitted changes. Committed work will not be merged.')) : (reply.info.summary || 'No commits to merge.');
+    finishDirty(state, reply.info);
     state.update();
   }
   function finishThreadResult(name, reply) {

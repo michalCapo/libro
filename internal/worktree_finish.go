@@ -40,7 +40,10 @@ type worktreeFinishPreview struct {
 	TargetPath string   `json:"targetPath"`
 	Summary    string   `json:"summary"`
 	Dirty      string   `json:"dirty"`
-	Blocker    string   `json:"blocker"`
+	// DirtyFiles and TargetFiles list the uncommitted files of the thread and of the destination checkout.
+	DirtyFiles  []repoChange `json:"dirtyFiles,omitempty"`
+	TargetFiles []repoChange `json:"targetFiles,omitempty"`
+	Blocker     string       `json:"blocker"`
 	// Conflicts lists the files a merge of the two heads would leave conflicted.
 	Conflicts []string `json:"conflicts,omitempty"`
 	Path      string   `json:"-"`
@@ -93,6 +96,9 @@ func inspectFinishThread(state *AppState, name, base string) (worktreeFinishPrev
 	if err != nil {
 		return info, err
 	}
+	if info.Dirty != "" {
+		info.DirtyFiles, _ = worktreeEntries(info.Path)
+	}
 	if info.Checkout {
 		info.Blocker = "Merge, squash and pull requests need a thread with its own worktree."
 		return info, nil
@@ -131,6 +137,10 @@ func inspectFinishThread(state *AppState, name, base string) (worktreeFinishPrev
 			info.TargetPath = tree.Path
 			break
 		}
+	}
+	if info.TargetPath != "" {
+		// A failed check leaves it empty; cleanFinishTarget still blocks the merge.
+		info.TargetFiles, _ = worktreeEntries(info.TargetPath)
 	}
 	stats, err := worktreeGit(info.Root, "diff", "--stat", info.TargetHead+"..."+info.SourceHead, "--")
 	if err != nil {
